@@ -44,8 +44,8 @@ android {
         applicationId = "com.asketisch.zhuyemobile"
         minSdk = 26 // Vulkan 1.0 从 API 26 起才是硬性要求
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = 2
+        versionName = "0.0.2"
 
         ndk {
             abiFilters += abis
