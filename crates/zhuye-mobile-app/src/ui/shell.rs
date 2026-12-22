@@ -3,11 +3,11 @@
 //! 只有栈顶屏幕会被渲染；被盖住的屏幕实体仍然存活（例如切到文件页时聊天流继续接收事件），
 //! 回到前台时整体重绘。屏幕之间不互相引用，一律通过 [`Nav`] 事件交给这里处理。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, Context, Entity, EventEmitter, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, AnyView, AnyWindowHandle, App, Context, Entity, EventEmitter, KeyDownEvent,
+    Subscription, Window, WindowVisibility, div, prelude::*, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
@@ -24,6 +24,28 @@ use crate::ui::workspace::{FileView, FilesView, GitView, SearchView};
 const LINK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// 种子消息的延迟：等窗口打开、快照与握手完成后再发。
 const SEND_DELAY: Duration = Duration::from_millis(2500);
+/// 回前台自动刷新的最小间隔：快速来回切换（如拉下通知栏）时不重复拉取。
+const AUTO_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 系统返回键（Android 返回键被 gpui-mobile 映射为 `escape`）的分流决策。
+///
+/// 优先级：先收起软键盘 → 再退一级导航 → 根屏时退到后台。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackAction {
+    HideKeyboard,
+    Pop,
+    Background,
+}
+
+fn decide_back_action(keyboard_height: f32, stack_depth: usize) -> BackAction {
+    if keyboard_height > 0.0 {
+        BackAction::HideKeyboard
+    } else if stack_depth > 1 {
+        BackAction::Pop
+    } else {
+        BackAction::Background
+    }
+}
 
 /// 栈中的一屏。
 #[derive(Clone)]
@@ -74,6 +96,8 @@ pub struct AppShell {
     app: Entity<AppState>,
     window: AnyWindowHandle,
     stack: Vec<Screen>,
+    /// 上一次回前台自动刷新的时间，用于节流。
+    last_auto_refresh: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -86,9 +110,18 @@ impl AppShell {
             app,
             window: window.window_handle(),
             stack: vec![Screen::Peers(peers)],
+            last_auto_refresh: None,
             _subscriptions: vec![observe_app],
         };
         this.track_top(window, cx);
+        // 回到前台（iOS didBecomeActive / Android Resume 都会走到这里）时刷新栈顶屏幕的数据，
+        // 补齐后台期间错过的变化；断线重连由会话流自己负责。
+        let observe_visibility = cx.observe_window_visibility(window, |this, visible, _, cx| {
+            if visible == WindowVisibility::Visible {
+                this.refresh_top(cx);
+            }
+        });
+        this._subscriptions.push(observe_visibility);
         this.poll_deep_links(cx);
         this.apply_seed(window, cx);
         // 启动时带来的深链：`zhuye://add?url=…` 直接进添加设备页并预填。
@@ -311,6 +344,37 @@ impl AppShell {
         platform::hide_keyboard();
         cx.notify();
     }
+
+    /// 系统返回键（Android 返回键 → `escape` 击键）：见 [`decide_back_action`]。
+    fn handle_back(&mut self, cx: &mut Context<Self>) {
+        match decide_back_action(platform::keyboard_height(), self.stack.len()) {
+            BackAction::HideKeyboard => {
+                platform::hide_keyboard();
+                cx.notify();
+            }
+            BackAction::Pop => self.pop(cx),
+            BackAction::Background => {
+                // 已在根屏：按系统惯例退到后台（不杀进程，回前台时走可见性刷新）。
+                platform::move_task_to_back();
+            }
+        }
+    }
+
+    /// 回到前台时刷新栈顶屏幕的数据（会话快照 / 设备摘要与列表）。
+    fn refresh_top(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if let Some(last) = self.last_auto_refresh {
+            if now.duration_since(last) < AUTO_REFRESH_MIN_INTERVAL {
+                return;
+            }
+        }
+        self.last_auto_refresh = Some(now);
+        match self.stack.last() {
+            Some(Screen::Chat(chat)) => chat.update(cx, |chat, cx| chat.refresh(cx)),
+            Some(Screen::PeerDetail(detail)) => detail.update(cx, |detail, cx| detail.refresh(cx)),
+            _ => {}
+        }
+    }
 }
 
 impl Render for AppShell {
@@ -320,12 +384,21 @@ impl Render for AppShell {
         let title = self.stack.last().map(Screen::title).unwrap_or_default();
         let can_back = self.stack.len() > 1;
         div()
+            .id("app-shell")
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
+            // 系统返回键（gpui-mobile 把 Android 的 KEYCODE_BACK 映射为 escape）：
+            // 收起软键盘 → 退一级导航 → 根屏退到后台。输入框与弹出层自身不消费 escape，
+            // 事件会沿焦点路径冒泡到这里。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.handle_back(cx);
+                }
+            }))
             .when(safe_top > 0.0, |d| {
                 d.child(div().w_full().flex_none().h(px(safe_top)))
             })
@@ -431,3 +504,7 @@ fn toast_view(toast: &Toast, theme: &gpui_kit::component::Theme) -> AnyElement {
         )
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;

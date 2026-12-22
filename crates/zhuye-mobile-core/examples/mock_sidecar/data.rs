@@ -61,14 +61,14 @@ pub(crate) fn sessions(query: &HashMap<String, String>) -> Value {
         .get("workspace")
         .map(String::as_str)
         .unwrap_or(PROJECT);
-    let all = [
+    let mut all = vec![
         (
             H1,
             "梳理远程连接的鉴权流程",
             PROJECT,
             "gpt-5",
             1_735_689_600,
-            42,
+            42u32,
         ),
         (
             H2,
@@ -80,9 +80,37 @@ pub(crate) fn sessions(query: &HashMap<String, String>) -> Value {
         ),
         (H3, "撰写使用指南", DOCS, "gpt-5-mini", 1_734_000_000, 9),
     ];
+    // 追加一批生成的会话把总数凑过一页（HISTORY_LIMIT = 50）：历史会话的
+    // 「加载更多」分页要有东西可翻。生成的条目时间依次变旧、跨两个工作区
+    // （PROJECT 62 条 = 首页 50 + 第二页 12；DOCS 20 条）。
+    const GENERATED: usize = 80;
+    for i in 0..GENERATED {
+        let ws = if i % 4 == 3 { DOCS } else { PROJECT };
+        let started = 1_733_000_000_i64 - (i as i64) * 86_400;
+        all.push((
+            Box::leak(format!("22222222-2222-4222-8222-{i:012}").into_boxed_str()),
+            Box::leak(format!("分页验证会话 #{:02}", i + 1).into_boxed_str()),
+            ws,
+            "gpt-5-mini",
+            started,
+            3 + (i % 7) as u32,
+        ));
+    }
+    // 按 started_at 倒序（与桌面端一致），再按 limit / offset 切片。
+    all.sort_by_key(|entry| std::cmp::Reverse(entry.4));
+    let limit = query
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(all.len());
+    let offset = query
+        .get("offset")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let items: Vec<Value> = all
         .iter()
         .filter(|(_, _, ws, _, _, _)| *ws == workspace)
+        .skip(offset)
+        .take(limit)
         .map(|(id, title, _, model, started, count)| {
             json!({
                 "session_id": id, "model": model, "started_at": unix_to_rfc3339(*started),

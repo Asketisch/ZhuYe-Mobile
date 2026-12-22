@@ -251,6 +251,11 @@ impl ChatView {
         );
     }
 
+    /// 回到前台 / 手动刷新：重拉快照补齐错过的变化（连接层由会话流自己重连）。
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_snapshot(cx);
+    }
+
     fn apply_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) {
         self.model.apply_snapshot(&snapshot);
         self.model.drain_touched();

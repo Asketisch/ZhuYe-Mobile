@@ -45,3 +45,6 @@ url = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { workspace = true }
 android_logger = { workspace = true }
+# 「系统返回键 → 根屏退到后台」需要直接调 Activity.moveTaskToBack；
+# 版本与 gpui-mobile 一致，cargo 会解析为同一个实例。
+jni = "0.22"

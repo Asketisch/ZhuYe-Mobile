@@ -53,6 +53,8 @@ pub struct PeerDetailView {
     loaded: Option<Loaded>,
     active_workspace: Option<String>,
     history: Vec<SessionInfo>,
+    /// 服务端是否还有更多历史会话（上一批拉满 [`HISTORY_LIMIT`] 时认为可能有）。
+    history_has_more: bool,
     history_loading: bool,
     error: Option<String>,
     loading: bool,
@@ -71,6 +73,7 @@ impl PeerDetailView {
             loaded: None,
             active_workspace: None,
             history: Vec::new(),
+            history_has_more: false,
             history_loading: false,
             error: None,
             loading: false,
@@ -83,7 +86,9 @@ impl PeerDetailView {
         self.app.read(cx).client(&self.peer_id).map(Arc::new)
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// 刷新整页（bootstrap / 实时会话 / 工作区 / 历史会话）。
+    /// 供进入页面与「回到前台自动刷新」（导航壳 [`crate::ui::shell::AppShell`]）调用。
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let client = match self.client(cx) {
             Ok(client) => client,
             Err(e) => {
@@ -127,12 +132,13 @@ impl PeerDetailView {
         cx.notify();
     }
 
-    /// `GET /v1/sessions?workspace=…`：当前工作区的历史会话。
+    /// `GET /v1/sessions?workspace=…`：当前工作区的第一页历史会话。
     fn load_history(&mut self, cx: &mut Context<Self>) {
         let (Ok(client), Some(workspace)) = (self.client(cx), self.active_workspace.clone()) else {
             return;
         };
         self.history_loading = true;
+        self.history_has_more = false;
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
             cx,
@@ -145,7 +151,50 @@ impl PeerDetailView {
             |this, result, cx| {
                 this.history_loading = false;
                 match result {
-                    Ok(history) => this.history = history,
+                    Ok(history) => {
+                        this.history_has_more = history_has_more(history.len());
+                        this.history = history;
+                    }
+                    Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// 追加下一页历史会话（`offset` = 当前已加载条数）。
+    fn load_history_more(&mut self, cx: &mut Context<Self>) {
+        if self.history_loading || !self.history_has_more {
+            return;
+        }
+        let (Ok(client), Some(workspace)) = (self.client(cx), self.active_workspace.clone()) else {
+            return;
+        };
+        self.history_loading = true;
+        let offset = self.history.len();
+        let known: Vec<zhuye_protocol::ThreadId> =
+            self.history.iter().map(|s| s.session_id).collect();
+        let runtime = self.app.read(cx).runtime.clone();
+        spawn_io(
+            cx,
+            &runtime,
+            async move {
+                client
+                    .sessions(Some(&workspace), Some(HISTORY_LIMIT), Some(offset))
+                    .await
+            },
+            move |this, result, cx| {
+                this.history_loading = false;
+                match result {
+                    Ok(batch) => {
+                        // 只追加新的：桌面端在分页间隙新增会话时会错位。
+                        let fresh = batch
+                            .into_iter()
+                            .filter(|s| !known.contains(&s.session_id))
+                            .collect::<Vec<_>>();
+                        this.history_has_more = history_has_more(fresh.len());
+                        this.history.extend(fresh);
+                    }
                     Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
                 }
                 cx.notify();
@@ -159,6 +208,7 @@ impl PeerDetailView {
         }
         self.active_workspace = Some(path);
         self.history.clear();
+        self.history_has_more = false;
         self.load_history(cx);
         cx.notify();
     }
@@ -220,3 +270,12 @@ impl Render for PeerDetailView {
             .child(self.history_list(cx))
     }
 }
+
+/// 一批拉满 [`HISTORY_LIMIT`] 才认为后面可能还有更多（服务端没回总数）。
+fn history_has_more(batch_len: usize) -> bool {
+    batch_len >= HISTORY_LIMIT
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -264,6 +264,7 @@ impl PeerDetailView {
             return empty_hint("这个工作区还没有历史会话", cx);
         }
         let theme = cx.theme().clone();
+        let has_more = self.history_has_more;
         div()
             .w_full()
             .flex()
@@ -303,6 +304,16 @@ impl PeerDetailView {
                     },
                 )
             }))
+            // 服务端没有总数：上一批拉满一页就给「加载更多」。
+            .when(has_more, |d| {
+                d.child(
+                    Button::new("history-more")
+                        .outline()
+                        .small()
+                        .label("加载更多历史会话")
+                        .on_click(cx.listener(|this, _, _, cx| this.load_history_more(cx))),
+                )
+            })
             .into_any_element()
     }
 }

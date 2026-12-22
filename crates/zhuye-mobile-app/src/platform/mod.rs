@@ -103,6 +103,50 @@ pub fn hide_keyboard() {
     }
 }
 
+/// 当前软键盘高度（逻辑像素）；桌面预览恒为 0。
+pub fn keyboard_height() -> f32 {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::keyboard_height()
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        0.0
+    }
+}
+
+/// 把应用退到后台（Android 的 `moveTaskToBack`，等价于按 Home，不杀进程）。
+/// 系统返回键在根屏（设备列表）按下时调用；其余平台为空操作。
+pub fn move_task_to_back() {
+    #[cfg(target_os = "android")]
+    {
+        // 注意不要 `use gpui_mobile::android::jni;`：那会把 gpui-mobile 的 jni 模块
+        // 引入作用域并遮蔽 jni crate 本体，导致 `jni::jni_str!` 等路径失效。
+        let result = gpui_mobile::android::jni::with_env(|env| {
+            let activity = gpui_mobile::android::jni::activity(env)?;
+            env.call_method(
+                &activity,
+                jni::jni_str!("moveTaskToBack"),
+                jni::jni_sig!("(Z)Z"),
+                &[jni::JValue::Bool(true)],
+            )
+            .and_then(|v| v.z())
+            .map(|_| ())
+            .map_err(|e| {
+                env.exception_clear();
+                format!("moveTaskToBack 调用失败：{e}")
+            })
+        });
+        if let Err(e) = result {
+            log::warn!("退到后台失败：{e}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        log::debug!("已在根屏：非 Android 平台没有系统返回行为");
+    }
+}
+
 /// 把状态栏 / 导航栏调成深色主题的表面色（浅色图标）。
 pub fn apply_system_chrome(cx: &App) {
     #[cfg(target_os = "android")]

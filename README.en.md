@@ -15,16 +15,20 @@ operation goes to the desktop's `zhuye-remote-host` (the sidecar of the `remote-
 - **Devices** — paste the desktop pairing link (`http(s)://host:port/mobile?token=…`) or enter address and token manually;
   test with `GET /status`; edit/remove; deep link `zhuye://add?url=<encoded pairing link>`. Peers live in `peers.json`
   inside the app's private data directory.
-- **Sessions** — desktop summary (`/mobile/api/bootstrap`), live sessions, workspace picker, history, new session.
-  The chat view replays a snapshot and then streams `Event`s over WS `/v1/ws/session`: user/assistant messages, thinking,
-  tool calls and results (collapsible), errors, system notices. Actions: send, steer, interrupt, compact, rename, cycle
-  permission mode. Pending interactions: tool/hook approvals (approve once / allow for session / deny), plan approval,
-  questions (single/multi select plus a per-question custom note, skippable), free-form input, MCP elicitation.
+- **Sessions** — desktop summary (`/mobile/api/bootstrap`), live sessions, workspace picker, paginated history
+  (“load more”), new session. The chat view replays a snapshot and then streams `Event`s over WS `/v1/ws/session`:
+  user/assistant messages, thinking, tool calls and results (collapsible), errors, system notices. Actions: send, steer,
+  interrupt, compact, rename, cycle permission mode. Pending interactions: tool/hook approvals (approve once / allow for
+  session / deny), plan approval, questions (single/multi select plus a per-question custom note, skippable), free-form
+  input, MCP elicitation. The WS reconnects with exponential backoff and re-syncs the snapshot; returning to the
+  foreground refreshes the current screen.
 - **Workspace** — file browser (`max_depth: 1`, drill-down), preview, in-place edit and save when writable; content search
   (up to 200 hits); Git status (colored porcelain codes), working-tree diff, stage/unstage, commit, recent log.
 - **Terminal** — VT parsing and a custom-drawn monospace grid built on `alacritty_terminal` (16/256/true color, bold,
   italic, underline, inverse, wide characters, scrollback, alternate screen, cursor styles). PTY WebSocket with automatic
   `Resize`, line input plus a quick-key bar (Ctrl+C, Ctrl+D, Esc, Tab, arrows, clear) and reconnect.
+- **Mobile UX** — the Android system back key collapses the keyboard, pops navigation, and moves the app to the
+  background at the root; layout avoids notches, the home indicator and the soft keyboard.
 
 ## Architecture
 
