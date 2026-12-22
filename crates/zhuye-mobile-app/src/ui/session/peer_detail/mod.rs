@@ -187,12 +187,15 @@ impl PeerDetailView {
                 this.history_loading = false;
                 match result {
                     Ok(batch) => {
+                        // 是否还有下一页看服务端这一批的长度，不能看去重后的条数：
+                        // 分页间隙里新增的会话会让去重结果变短，但后面仍可能有更多。
+                        let batch_len = batch.len();
                         // 只追加新的：桌面端在分页间隙新增会话时会错位。
                         let fresh = batch
                             .into_iter()
                             .filter(|s| !known.contains(&s.session_id))
                             .collect::<Vec<_>>();
-                        this.history_has_more = history_has_more(fresh.len());
+                        this.history_has_more = history_has_more(batch_len);
                         this.history.extend(fresh);
                     }
                     Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
@@ -261,6 +264,17 @@ impl Render for PeerDetailView {
             workspaces: loaded.workspaces.clone(),
         };
         page.child(self.header(&loaded, cx))
+            .child(
+                Button::new("peer-refresh")
+                    .outline()
+                    .small()
+                    .label(if self.loading {
+                        "刷新中…"
+                    } else {
+                        "刷新"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
             .child(section_title("工作区", cx))
             .child(self.workspace_bar(&loaded, cx))
             .child(self.tools(&loaded, cx))

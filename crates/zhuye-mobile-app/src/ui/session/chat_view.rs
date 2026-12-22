@@ -33,6 +33,8 @@ pub(super) enum Link {
     Reconnecting(String),
     /// 桌面端在打开阶段拒绝（会话不存在、共享已关闭等），不再重连。
     Failed(String),
+    /// 远端只读会话：只展示快照，不连接会话流。
+    ReadOnly,
 }
 
 /// 结构化选择题里一道题的作答。
@@ -62,6 +64,8 @@ pub struct ChatView {
     pub(super) ask_inputs: HashMap<String, Entity<InputState>>,
     /// 选择题每题的「自定义补充」输入框，键为 `请求 id:题号`。
     pub(super) custom_inputs: HashMap<String, Entity<InputState>>,
+    /// 审批拒绝原因输入框，按请求 id；留空时用默认原因。
+    pub(super) deny_inputs: HashMap<String, Entity<InputState>>,
     client: Option<Arc<PeerClient>>,
     pub(super) submitter: Option<SessionSubmitter>,
     /// 是否成功连上过：用于区分首次连接与重连。
@@ -95,7 +99,10 @@ impl ChatView {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let (writable, mobile_web) = {
             let app = app.read(cx);
-            (app.can_write(peer_id), app.mobile_web_enabled(peer_id))
+            (
+                app.can_write(peer_id) && !target.readonly(),
+                app.mobile_web_enabled(peer_id),
+            )
         };
         let mut this = Self {
             app,
@@ -112,6 +119,7 @@ impl ChatView {
             selections: HashMap::new(),
             ask_inputs: HashMap::new(),
             custom_inputs: HashMap::new(),
+            deny_inputs: HashMap::new(),
             client: None,
             submitter: None,
             ever_opened: false,
@@ -134,6 +142,11 @@ impl ChatView {
         self.client = Some(client.clone());
         if self.target.session_id().is_some() && self.mobile_web {
             self.load_snapshot(cx);
+        }
+        // 与 PWA 一致：桌面端正在查看另一台远端主机时只展示快照，不挂会话流。
+        if self.target.readonly() {
+            self.link = Link::ReadOnly;
+            return;
         }
         let stream = SessionStream::connect(&runtime, client, self.target.to_session_target());
         let (submitter, events) = stream.into_parts();
@@ -197,6 +210,7 @@ impl ChatView {
             let prefix = format!("{}:", e.request_id);
             self.custom_inputs
                 .retain(|key, _| !key.starts_with(&prefix));
+            self.deny_inputs.remove(e.request_id.as_str());
         }
         self.model.apply(&ev);
         self.sync_rows(before, cx);
@@ -352,12 +366,27 @@ impl Render for ChatView {
         })
         .flex_1()
         .min_h_0();
+        let empty_hint = self.model.items.is_empty().then(|| {
+            let text = if matches!(self.target, ChatTarget::New { .. }) {
+                "发送第一条消息开始新会话"
+            } else {
+                "暂无消息"
+            };
+            div()
+                .flex_none()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.background)
             .child(self.render_header(cx))
+            .children(empty_hint)
             .child(list)
             .children(self.render_pending(window, cx))
             .child(self.render_actions(cx))
@@ -372,6 +401,7 @@ pub(super) fn link_pill(link: &Link, theme: &gpui_kit::component::Theme) -> AnyE
         Link::Open => ("实时", theme.success),
         Link::Reconnecting(_) => ("重连中…", theme.warning),
         Link::Failed(_) => ("已断开", theme.danger),
+        Link::ReadOnly => ("只读", theme.warning),
     };
     pill(label, color)
 }

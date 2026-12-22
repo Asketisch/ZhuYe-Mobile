@@ -235,6 +235,7 @@ impl PeerDetailView {
                     ));
                 }
                 let sub = format!("{} · {}", session.model, session.workspace);
+                let readonly = session.readonly;
                 session_row(
                     keyed("live", session_id.clone()),
                     title.clone().unwrap_or_else(|| session_id.clone()),
@@ -248,6 +249,7 @@ impl PeerDetailView {
                                 workspace: Some(workspace.clone()),
                                 session_id: session_id.clone(),
                                 title: title.clone(),
+                                readonly,
                             },
                         }));
                     },

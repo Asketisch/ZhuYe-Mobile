@@ -16,11 +16,13 @@ operation goes to the desktop's `zhuye-remote-host` (the sidecar of the `remote-
   test with `GET /status`; edit/remove; deep link `zhuye://add?url=<encoded pairing link>`. Peers live in `peers.json`
   inside the app's private data directory.
 - **Sessions** — desktop summary (`/mobile/api/bootstrap`), live sessions, workspace picker, paginated history
-  (“load more”), new session. The chat view replays a snapshot and then streams `Event`s over WS `/v1/ws/session`:
+  (“load more”), new session. After the desktop assigns an id, reconnecting a new session resumes that same session.
+  A live session marked read-only (the desktop is viewing another remote host) loads the snapshot only and does not
+  open the session stream. Device and chat screens have a manual refresh. The chat view replays a snapshot and then streams `Event`s over WS `/v1/ws/session`:
   user/assistant messages, thinking, tool calls and results (collapsible), errors, system notices. Actions: send, steer,
   interrupt, compact, rename, cycle permission mode. Pending interactions: tool/hook approvals (approve once / allow for
   session / deny), plan approval, questions (single/multi select plus a per-question custom note, skippable), free-form
-  input, MCP elicitation. The WS reconnects with exponential backoff and re-syncs the snapshot; returning to the
+  input, MCP elicitation. Denying an approval may include a reason; an empty reason falls back to the default mobile deny text. The WS reconnects with exponential backoff and re-syncs the snapshot; returning to the
   foreground refreshes the current screen. Assistant replies, thinking text and tool args/output have one-tap copy.
 - **Workspace** — file browser (`max_depth: 1`, drill-down), preview, in-place edit and save when writable; content search
   (up to 200 hits); Git status (colored porcelain codes), working-tree diff, stage/unstage, commit, recent log.

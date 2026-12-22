@@ -12,4 +12,6 @@ pub use session::{
 };
 
 #[cfg(test)]
+mod bind_tests;
+#[cfg(test)]
 mod tests;

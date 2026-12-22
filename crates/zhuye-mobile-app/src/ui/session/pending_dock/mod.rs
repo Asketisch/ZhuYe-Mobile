@@ -15,7 +15,7 @@ use gpui::{
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, StyledExt,
-    input::{InputEvent, InputState},
+    input::{Input, InputEvent, InputState},
     text::TextView,
 };
 use zhuye_mobile_core::{
@@ -25,6 +25,7 @@ use zhuye_mobile_core::{
 use zhuye_protocol::{McpElicitationKind, PlanApprovalChoice, ReviewDecision, RiskLevel};
 
 use super::chat_view::ChatView;
+use crate::platform;
 use crate::ui::{keyed, mono_block, pill};
 
 /// 与 PWA 相同的默认拒绝原因。
@@ -48,11 +49,13 @@ impl ChatView {
         if cards.is_empty() {
             self.ask_inputs.clear();
             self.custom_inputs.clear();
+            self.deny_inputs.clear();
             return None;
         }
         self.prune_inputs(&cards);
         self.ensure_ask_inputs(&cards, window, cx);
         self.ensure_question_inputs(&cards, window, cx);
+        self.ensure_deny_inputs(&cards, window, cx);
         let theme = cx.theme().clone();
         let views: Vec<AnyElement> = cards
             .iter()
@@ -83,6 +86,74 @@ impl ChatView {
         self.selections.retain(|id, _| alive(id));
         self.custom_inputs
             .retain(|key, _| key.split_once(':').is_some_and(|(id, _)| alive(id)));
+        self.deny_inputs.retain(|id, _| alive(id));
+    }
+
+    /// 审批卡片的拒绝原因输入框；与 PWA 一样可选，留空则用默认原因。
+    fn ensure_deny_inputs(
+        &mut self,
+        cards: &[PendingCard],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for card in cards {
+            if !matches!(card.kind, PendingKind::Approval { .. }) {
+                continue;
+            }
+            ensure_input(
+                &mut self.deny_inputs,
+                &mut self.subscriptions,
+                &card.request_id,
+                window,
+                cx,
+                |window, cx| InputState::new(window, cx).placeholder("拒绝原因（可选）"),
+                Self::on_deny_input_event,
+            );
+        }
+    }
+
+    fn on_deny_input_event(
+        &mut self,
+        ev: &InputEvent,
+        _: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            InputEvent::Focus => platform::show_keyboard(),
+            InputEvent::Blur => platform::hide_keyboard(),
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {}
+        }
+    }
+
+    /// 拒绝审批：原因取输入框，空白时回落到与 PWA 相同的默认文案。
+    fn deny_approval(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        let Some(hook) = self.model.pending.iter().find_map(|card| {
+            (card.request_id == request_id)
+                .then_some(&card.kind)
+                .and_then(|kind| match kind {
+                    PendingKind::Approval { hook, .. } => Some(*hook),
+                    _ => None,
+                })
+        }) else {
+            return;
+        };
+        let typed = self
+            .deny_inputs
+            .get(request_id)
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let reason = if typed.is_empty() {
+            DENY_REASON.to_owned()
+        } else {
+            typed
+        };
+        self.respond(
+            request_id,
+            ops::approval(request_id, ReviewDecision::Deny { reason }, hook),
+            cx,
+        );
     }
 
     fn pending_card(
@@ -113,6 +184,9 @@ impl ChatView {
                 }
                 body.push(scroll_block(keyed("approval-detail", id), detail, theme));
                 if can_act {
+                    if let Some(input) = self.deny_inputs.get(id) {
+                        body.push(Input::new(input).into_any_element());
+                    }
                     let hook = *hook;
                     actions.push(self.action(
                         "approve",
@@ -130,20 +204,12 @@ impl ChatView {
                         move |id| ops::approval(id, ReviewDecision::ApproveForSession, hook),
                         cx,
                     ));
-                    actions.push(self.action(
+                    actions.push(self.action_with(
                         "deny",
                         "拒绝",
                         BtnStyle::Danger,
                         id,
-                        move |id| {
-                            ops::approval(
-                                id,
-                                ReviewDecision::Deny {
-                                    reason: DENY_REASON.into(),
-                                },
-                                hook,
-                            )
-                        },
+                        Self::deny_approval,
                         cx,
                     ));
                 }

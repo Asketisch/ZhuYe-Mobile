@@ -110,7 +110,15 @@ impl ChatView {
                             .child(title),
                     )
                     .child(mode_pill(&mode, &theme))
-                    .child(link_pill(&link, &theme)),
+                    .child(link_pill(&link, &theme))
+                    .child(
+                        Button::new("chat-refresh")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .accessibility_label("刷新")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
             )
             .when_some(reason, |d, reason| {
                 d.child(
@@ -127,13 +135,18 @@ impl ChatView {
     pub(super) fn render_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         if !self.writable {
+            let reason = if self.target.readonly() {
+                "当前桌面端正在查看另一台远端主机（只读）"
+            } else {
+                "只读：桌面端未允许远程写入"
+            };
             return div()
                 .flex_none()
                 .px_3()
                 .py_1p5()
                 .text_xs()
                 .text_color(theme.warning)
-                .child("只读：桌面端未允许远程写入")
+                .child(reason)
                 .into_any_element();
         }
         let connected = self.submitter.is_some();

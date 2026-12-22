@@ -12,7 +12,7 @@ use futures::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-use zhuye_protocol::{Event, Submission, WireEvent, WireEventMsg};
+use zhuye_protocol::{Event, EventMsg, Submission, WireEvent, WireEventMsg};
 
 use super::util::describe_ws_error;
 use crate::error::MobileError;
@@ -183,14 +183,15 @@ enum Outcome {
 
 async fn run_loop(
     client: Arc<PeerClient>,
-    target: SessionTarget,
+    mut target: SessionTarget,
     mut cmds: mpsc::UnboundedReceiver<SessionCommand>,
     ev: mpsc::UnboundedSender<StreamEvent>,
 ) {
-    let url = client.ws_url("/v1/ws/session", &target.params());
     let mut retry: u32 = 0;
     loop {
-        match connect_once(&url, &mut cmds, &ev).await {
+        // 每次重连都按当前目标拼 URL：新建会话在首连后会记住桌面端分配的 id。
+        let url = client.ws_url("/v1/ws/session", &target.params());
+        match connect_once(&url, &mut target, &mut cmds, &ev).await {
             Outcome::Shutdown => break,
             Outcome::Failed { code, message } => {
                 log::warn!("会话流被桌面端拒绝（{code}）：{message}");
@@ -226,6 +227,7 @@ async fn run_loop(
 
 async fn connect_once(
     url: &str,
+    target: &mut SessionTarget,
     cmds: &mut mpsc::UnboundedReceiver<SessionCommand>,
     ev: &mpsc::UnboundedSender<StreamEvent>,
 ) -> Outcome {
@@ -284,11 +286,18 @@ async fn connect_once(
                     first_frame = false;
                     let delivered = match serde_json::from_str::<WireEvent>(txt) {
                         Ok(we) => match we.msg {
-                            WireEventMsg::Known(msg) => ev.send(StreamEvent::Event(Event {
-                                id: we.id,
-                                msg: *msg,
-                                seq: we.seq,
-                            })),
+                            WireEventMsg::Known(msg) => {
+                                // 新建会话首连不带 session_id；桌面端用 SessionConfigured 分配。
+                                // 记住它，断线重连时才能回到同一个会话，而不是再开一个。
+                                if let EventMsg::SessionConfigured(cfg) = msg.as_ref() {
+                                    bind_session_id(target, &cfg.session_id.to_string());
+                                }
+                                ev.send(StreamEvent::Event(Event {
+                                    id: we.id,
+                                    msg: *msg,
+                                    seq: we.seq,
+                                }))
+                            }
                             WireEventMsg::Unknown(u) => ev.send(StreamEvent::Unknown {
                                 raw_type: u.raw_type,
                                 payload: u.payload,
@@ -318,6 +327,22 @@ async fn connect_once(
                 }
             }
         }
+    }
+}
+
+/// 目标还没有会话 id 时，记下桌面端分配的 id；已有 id 的会话不改写。
+fn bind_session_id(target: &mut SessionTarget, session_id: &str) {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return;
+    }
+    if target
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        target.session_id = Some(session_id.to_owned());
     }
 }
 

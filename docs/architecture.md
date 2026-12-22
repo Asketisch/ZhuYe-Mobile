@@ -34,7 +34,7 @@
 | `runtime` | 常驻 tokio 运行时 | 独立线程；`spawn(f) -> oneshot::Receiver`，调用方可在 GPUI 执行器里 `.await`，**不在 GPUI 线程 block_on** |
 | `http` | `PeerClient` | `/status`、`/mobile/api/bootstrap`、`/mobile/api/live-sessions`、`/v1/workspaces`、`/v1/sessions`、`/mobile/api/sessions/{id}/snapshot`、`/v1/fs/*`、`/v1/search`、`/v1/git/*`（全部 POST） |
 | `error` | `MobileError` | 按状态码 + `{"error"}` 文本归类成中文提示（401 需口令、403 网段/账号/共享/只读、404 mobile 端点未开、超时……）；`Display` 即用户可见文案 |
-| `ws::session` | 会话 WebSocket | `/v1/ws/session?workspace=&session_id=&live=1`；首两帧（plugins 事件 + `SessionConfigured`）；`WireEvent` 容错解码；`Submission` 发送；指数退避重连（800ms·2ⁿ，上限 10s）；回前台重连 |
+| `ws::session` | 会话 WebSocket | `/v1/ws/session?workspace=&session_id=&live=1`；首两帧（plugins 事件 + `SessionConfigured`）；新建会话首连不带 `session_id`，收到 `SessionConfigured` 后记住 id，重连时带上，避免桌面端再开一个空会话；`WireEvent` 容错解码；`Submission` 发送；指数退避重连（800ms·2ⁿ，上限 10s）；回前台重连。`slot=remote` 的只读会话只拉快照，不连会话流 |
 | `ws::pty` | 终端 WebSocket | `/v1/ws/pty?workspace=`；`WsPtyFrame` 双向帧（`output`/`exit`/`error` ↔ `input`/`resize`）；PTY 不可恢复，断开由界面决定是否重开 |
 | `ops` | `Submission` 构造 | `user_input`、`steer`、`interrupt`、`compact`、`rename_session`、`set_permission_mode`、`approval`（工具/Hook）、`plan_approval`、`ask_user_question_response`、`ask_user_input_response`、`mcp_elicitation_response` —— 与 PWA 发送的 Op 一一对应 |
 | `reducer` | 事件归约 | 快照 `records` + `in_flight_preview` 初始化，再折叠实时 `Event`：`ChatItem` 列表、`pending: HashMap<request_id, PendingInteraction>`、`running` / `permission_mode` / `title`；对齐 PWA `app.js#handleEvent`、`renderSnapshotRecords`、`renderPendingDock` |

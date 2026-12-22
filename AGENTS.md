@@ -79,6 +79,8 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
   Tailscale 手机免 token。握手探测用 `GET /status`（非回环来源下 `/v1/identity` 必 403，不可用）；
   身份与会话摘要用 `GET /mobile/api/bootstrap`（受桌面端 `enable_mobile_web` 控制，关闭时 404 → 降级为仅历史会话）。
 - 会话流：WS `/v1/ws/session?workspace=&session_id=&live=1`；首两帧为 plugins 事件与 `SessionConfigured`；
+  新建会话首连不带 `session_id`，客户端在 `SessionConfigured` 后记住 id，重连必须带上，否则桌面端会再开一个空会话。
+  `slot=remote`（`readonly`）的实时会话只拉快照，不连会话流。
   服务端推 `Event`，客户端发 `Submission`（`zhuye_protocol`）；用 `WireEvent` 容错解码未知事件。
 - 终端：WS `/v1/ws/pty?workspace=`；需要 `share_workspaces && allow_remote_write`。输入帧为原始字节，尺寸变化发 `Resize`。
 - 写操作受 `allow_remote_write` 与只读白名单 `is_readonly_op` 约束。
@@ -86,7 +88,7 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
   （`M`/`MM`/`??`/`A`/`D`…）；`/v1/fs/list` 默认深度 4 扁平返回，PWA 传 `max_depth: 1`（本端一致）；
   `/v1/search` 默认上限 200、PWA 请求 40 条（本端请求 200，页面最多显示 200）。
 - PWA 对齐的行为细节：审批按钮「批准一次 / 本会话允许 / 拒绝」（拒绝原因默认「用户在移动端拒绝」）；选择题每题一个
-  「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；request id 放在 op 内部；
+  「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；审批拒绝原因可填，留空用「用户在移动端拒绝」；request id 放在 op 内部；
   终端快捷栏 Ctrl+C `\x03`、Ctrl+D `\x04`、Esc `\x1b`、Tab `\t`、↑ `\x1b[A`、↓ `\x1b[B`、←/→（备用屏下方向键滚动）。
   在 PWA 基础上补了 ←/→、复制（`Vt::visible_text` 取可见区文本写入剪贴板，本地操作不发桌面端）与清屏；快捷键行
   用 `flex_wrap` 换行，窄屏不横向溢出。聊天里助手回复、思考过程、工具参数/输出都有复制按钮。

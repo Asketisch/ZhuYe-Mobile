@@ -18,10 +18,12 @@ pub enum ChatTarget {
         title: Option<String>,
     },
     /// 挂载桌面端台前 / 后台会话（`live=1`）。
+    /// `readonly` 为 true 表示桌面端正在查看另一台远端主机：只拉快照，不连会话流。
     Live {
         workspace: Option<String>,
         session_id: String,
         title: Option<String>,
+        readonly: bool,
     },
 }
 
@@ -46,6 +48,11 @@ impl ChatTarget {
             Self::New { .. } => None,
             Self::History { title, .. } | Self::Live { title, .. } => title.as_deref(),
         }
+    }
+
+    /// 桌面端正在查看远端主机时，该实时会话只能看、不能写，也不应挂上会话流。
+    pub fn readonly(&self) -> bool {
+        matches!(self, Self::Live { readonly: true, .. })
     }
 
     /// 转成会话流的连接目标。
