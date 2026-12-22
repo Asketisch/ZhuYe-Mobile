@@ -1,0 +1,314 @@
+//! 平台差异封装：数据目录、安全区、键盘、剪贴板、深链、系统栏与图标资源。
+//!
+//! 桌面预览下这些能力要么是空操作，要么落到文件系统 / 系统命令，保证同一份界面代码能在 macOS 上迭代。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[cfg(target_os = "android")]
+use gpui::Hsla;
+use gpui::{App, WindowBounds, WindowOptions, point, px, size};
+#[cfg(target_os = "android")]
+use gpui_kit::component::ActiveTheme;
+
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "ios")]
+pub mod ios;
+
+/// 是否运行在触屏移动端：决定回车是换行还是发送、是否弹出软键盘等交互细节。
+pub const IS_MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
+/// 图标资源：GPUI Kit 内置的 Lucide 默认图标集，供组件库与 `IconName` 解析。
+pub fn assets() -> gpui_kit::assets::Assets {
+    gpui_kit::assets::Assets::new("")
+}
+
+/// 主窗口参数：移动端全屏，桌面预览为手机尺寸。
+pub fn window_options() -> WindowOptions {
+    if IS_MOBILE {
+        return WindowOptions {
+            window_bounds: None,
+            ..Default::default()
+        };
+    }
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
+            origin: point(px(80.), px(60.)),
+            size: size(px(412.), px(892.)),
+        })),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("ZhuYe Mobile".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// 应用数据目录（存放 `peers.json`）。
+pub fn data_dir() -> PathBuf {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::packages::path_provider::support_directory()
+            .map(|dir| dir.join("zhuye-mobile"))
+            .unwrap_or_else(|_| std::env::temp_dir().join("zhuye-mobile"))
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        // 桌面预览：沿用系统惯例放在用户的 Application Support（macOS）或 ~/.local/share 下。
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let base = if cfg!(target_os = "macos") {
+            format!("{home}/Library/Application Support")
+        } else {
+            format!("{home}/.local/share")
+        };
+        PathBuf::from(base).join("ZhuYe-Mobile")
+    }
+}
+
+/// 顶部 / 底部需要避让的系统区域高度（逻辑像素）。
+///
+/// iOS 宿主把 GPUI 视图锚定在 `safeAreaLayoutGuide` 与 `keyboardLayoutGuide` 之内，由 UIKit 完成避让；
+/// Android 的窗口绘制在状态栏之后，这里读取平台上报的 insets；桌面为 0。每次布局都应重新读取。
+pub fn safe_area() -> (f32, f32) {
+    #[cfg(target_os = "android")]
+    {
+        use gpui_mobile::android::jni;
+        return jni::platform()
+            .and_then(|platform| platform.primary_window())
+            .map(|window| {
+                let insets = window.safe_area_insets_logical();
+                (insets.top, insets.bottom)
+            })
+            .unwrap_or((0.0, 0.0));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (0.0, 0.0)
+    }
+}
+
+pub fn show_keyboard() {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::show_keyboard();
+    }
+}
+
+pub fn hide_keyboard() {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::hide_keyboard();
+    }
+}
+
+/// 把状态栏 / 导航栏调成深色主题的表面色（浅色图标）。
+pub fn apply_system_chrome(cx: &App) {
+    #[cfg(target_os = "android")]
+    {
+        let surface = argb(cx.theme().background);
+        gpui_mobile::set_system_chrome(&gpui_mobile::SystemChromeStyle {
+            status_bar_color: Some(surface),
+            status_bar_style: gpui_mobile::StatusBarContentStyle::Light,
+            navigation_bar_color: Some(surface),
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = cx;
+    }
+}
+
+/// 给 GPUI 的图片加载装上 reqwest 客户端：使用内置的 Mozilla 根证书（iOS 上系统根证书在 rustls 下不可用），
+/// 与数据通道一样不关闭证书校验、不走系统代理。
+pub fn install_http_client(cx: &mut App) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .build();
+    match client {
+        Ok(client) => {
+            cx.set_http_client(Arc::new(reqwest_client::ReqwestClient::from(client)));
+        }
+        Err(e) => log::error!("HTTP 客户端初始化失败：{e}"),
+    }
+}
+
+/// 写入系统剪贴板。
+pub fn clipboard_write(text: &str) -> Result<(), String> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::packages::clipboard::set_text(text)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("启动 pbcopy 失败：{e}"))?;
+        child
+            .stdin
+            .take()
+            .expect("pbcopy 有 stdin")
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("写入剪贴板失败：{e}"))?;
+        child.wait().map_err(|e| format!("pbcopy 退出异常：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
+    {
+        Err("当前平台不支持写入剪贴板".into())
+    }
+}
+
+/// 读取系统剪贴板；为空或不可用时返回 `None`。
+pub fn clipboard_read() -> Option<String> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        gpui_mobile::packages::clipboard::get_text().ok().flatten()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let text = std::process::Command::new("pbpaste")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?
+            .stdout;
+        let text = String::from_utf8_lossy(&text).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// 深链收件箱：平台回调可能来自任意线程，只能把 URL 放进这里，由界面线程定时取走
+/// （GPUI 的 `AsyncApp` 基于 `Rc`，不能跨线程传递）。
+static PENDING_LINK: Mutex<Option<String>> = Mutex::new(None);
+
+/// 登记深链处理，并返回启动时携带的那条深链（如 `zhuye://add?url=…`）。
+pub fn init_deep_links() -> Option<String> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let initial = gpui_mobile::packages::deeplink::get_initial_link()
+            .inspect_err(|e| log::warn!("读取启动深链失败：{e}"))
+            .ok()
+            .flatten();
+        gpui_mobile::packages::deeplink::set_deep_link_handler(|url| {
+            if let Ok(mut slot) = PENDING_LINK.lock() {
+                *slot = Some(url.to_owned());
+            }
+        });
+        initial
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// 取走尚未处理的深链。
+pub fn take_pending_link() -> Option<String> {
+    PENDING_LINK.lock().ok().and_then(|mut slot| slot.take())
+}
+
+/// 把 `Hsla` 转成 Android 系统栏用的 ARGB 整数。
+#[cfg(target_os = "android")]
+fn argb(color: Hsla) -> u32 {
+    let rgba: gpui::Rgba = color.into();
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(rgba.a) << 24) | (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
+}
+
+/// 解析 `zhuye://add?url=<已编码的配对链接>`；其他形式返回 `None`。
+pub fn parse_deep_link(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "zhuye" {
+        return None;
+    }
+    match parsed.host_str() {
+        Some("add") => parsed
+            .query_pairs()
+            .find(|(key, _)| key == "url")
+            .map(|(_, value)| value.into_owned()),
+        _ => None,
+    }
+}
+
+/// 桌面预览的启动种子（环境变量）：不靠手工点击就能直达某一屏，便于端到端验证。
+///
+/// - `ZHUYE_MOBILE_PEER`：配对链接。设置后启动时写入设备清单（地址相同的旧记录会被更新）。
+/// - `ZHUYE_MOBILE_OPEN`：`peer` / `chat:<会话 id>` / `files[:<路径>]` / `file:<路径>` / `search` / `git` / `terminal`。
+/// - `ZHUYE_MOBILE_SEND`：打开会话后自动发送的消息文本（验证流式回合）。
+/// - `ZHUYE_MOBILE_SEARCH`：打开搜索页后自动执行的关键词。
+/// - `ZHUYE_MOBILE_WORKSPACE`：工作区路径，默认 `/mock/project`（配合 `mock_sidecar` 示例）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seed {
+    pub peer: Option<String>,
+    pub open: Option<String>,
+    pub send: Option<String>,
+    pub search: Option<String>,
+    pub workspace: String,
+}
+
+pub fn seed() -> Option<Seed> {
+    if IS_MOBILE {
+        return None;
+    }
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let seed = Seed {
+        peer: var("ZHUYE_MOBILE_PEER"),
+        open: var("ZHUYE_MOBILE_OPEN"),
+        send: var("ZHUYE_MOBILE_SEND"),
+        search: var("ZHUYE_MOBILE_SEARCH"),
+        workspace: var("ZHUYE_MOBILE_WORKSPACE").unwrap_or_else(|| "/mock/project".into()),
+    };
+    (seed.peer.is_some() || seed.open.is_some()).then_some(seed)
+}
+
+/// 把 `ZHUYE_MOBILE_OPEN` 的取值翻译成路由；没有设备或取值无法识别时返回 `None`。
+pub fn seed_route(seed: &Seed, peer_id: &str) -> Option<crate::state::Route> {
+    use crate::state::{ChatTarget, Route};
+    if peer_id.is_empty() {
+        return None;
+    }
+    let (screen, arg) = seed
+        .open
+        .as_deref()?
+        .split_once(':')
+        .unwrap_or((seed.open.as_deref()?, ""));
+    let peer_id = peer_id.to_owned();
+    let workspace = seed.workspace.clone();
+    Some(match screen {
+        "peer" => Route::PeerDetail { peer_id },
+        "chat" => Route::Chat {
+            peer_id,
+            chat: ChatTarget::History {
+                workspace: Some(workspace),
+                session_id: arg.to_owned(),
+                title: None,
+            },
+        },
+        "files" => Route::Files {
+            peer_id,
+            workspace,
+            path: (!arg.is_empty()).then(|| arg.to_owned()),
+        },
+        "file" => Route::File {
+            peer_id,
+            workspace,
+            path: arg.to_owned(),
+        },
+        "search" => Route::Search { peer_id, workspace },
+        "git" => Route::Git { peer_id, workspace },
+        "terminal" => Route::Terminal { peer_id, workspace },
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

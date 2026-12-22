@@ -1,0 +1,346 @@
+//! 会话流 `/v1/ws/session`：连接、容错解码、提交与自动重连。
+//!
+//! 协议（上游 `server/ws_bridge.rs#handle_ws_session`）：服务端先推两帧（plugins 事件 + `SessionConfigured`），
+//! 之后双向传输 —— 服务端推 `Event` JSON 文本帧，客户端发 `Submission` JSON 文本帧。桌面端关闭
+//! `allow_remote_write` 时写操作会被丢弃或以 `error` 事件回执。未知（未来版本）事件用 `WireEvent`
+//! 容错解码，不会中断流。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use zhuye_protocol::{Event, Submission, WireEvent, WireEventMsg};
+
+use super::util::describe_ws_error;
+use crate::error::MobileError;
+use crate::http::PeerClient;
+use crate::runtime::RuntimeHandle;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 空闲时定期 ping，及时暴露移动网络 / 隧道切换造成的半开连接。
+const PING_INTERVAL: Duration = Duration::from_secs(25);
+/// 重连退避：800ms · 2ⁿ，上限 10s（与 PWA 一致）。
+const BACKOFF_BASE_MS: u64 = 800;
+const BACKOFF_MAX_MS: u64 = 10_000;
+/// 桌面端打开阶段失败的错误码（上游 `ws_bridge.rs`）。
+const OPEN_FAILED_CODE: &str = "tailscale_ws_open_failed";
+
+/// 会话流的目标会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionTarget {
+    pub workspace: Option<String>,
+    pub session_id: Option<String>,
+    /// 挂载桌面端台前 / 后台会话时为 true（此时可省略 `workspace`）。
+    pub live: bool,
+}
+
+impl SessionTarget {
+    fn params(&self) -> Vec<(&'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(ws) = self
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            v.push(("workspace", ws.to_string()));
+        }
+        if let Some(sid) = self
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            v.push(("session_id", sid.to_string()));
+        }
+        if self.live {
+            v.push(("live", "1".to_string()));
+        }
+        v
+    }
+}
+
+/// 界面层发给会话流的命令。
+#[derive(Debug, Clone)]
+pub enum SessionCommand {
+    Submit(Submission),
+}
+
+/// 会话流推给界面层的事件。
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    /// 连接建立（含自动重连成功）；界面层应据此重拉快照补齐断线期间遗漏的事件。
+    Opened,
+    /// 一条已知事件。
+    Event(Event),
+    /// 一条未知（未来版本）事件，保留原始载荷。
+    Unknown { raw_type: String, payload: Value },
+    /// 连接断开；任务将按指数退避自动重连。
+    Closed { reason: String },
+    /// 桌面端在打开阶段拒绝（会话不存在、共享已关闭等），不再重连。
+    Failed { code: String, message: String },
+}
+
+/// 一条运行中的会话流。
+pub struct SessionStream {
+    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    events: mpsc::UnboundedReceiver<StreamEvent>,
+}
+
+/// 会话流的提交端；可克隆，与事件接收端分开持有（界面层的收发任务与交互各自持有一端）。
+#[derive(Debug, Clone)]
+pub struct SessionSubmitter {
+    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+}
+
+impl SessionSubmitter {
+    /// 发送一条提交；连接未建立时会排队到建立后发出，流已结束时返回错误。
+    pub fn submit(&self, sub: Submission) -> Result<(), MobileError> {
+        self.cmd_tx
+            .send(SessionCommand::Submit(sub))
+            .map_err(|_| MobileError::Stream("会话流已结束".into()))
+    }
+}
+
+/// 会话流的事件接收端。
+pub struct SessionEvents {
+    events: mpsc::UnboundedReceiver<StreamEvent>,
+}
+
+impl SessionEvents {
+    /// 等待下一条事件；流任务退出后返回 `None`。
+    pub async fn recv(&mut self) -> Option<StreamEvent> {
+        self.events.recv().await
+    }
+
+    /// 非阻塞读取一条事件。
+    pub fn try_recv(&mut self) -> Result<StreamEvent, mpsc::error::TryRecvError> {
+        self.events.try_recv()
+    }
+}
+
+impl SessionStream {
+    /// 在 `runtime` 上启动会话流任务；`client` 提供地址与鉴权。
+    pub fn connect(
+        runtime: &RuntimeHandle,
+        client: Arc<PeerClient>,
+        target: SessionTarget,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        runtime.spawn_detached("session-stream", run_loop(client, target, cmd_rx, ev_tx));
+        Self {
+            cmd_tx,
+            events: ev_rx,
+        }
+    }
+
+    /// 发送一条提交；连接未建立时会排队到建立后发出，流已结束时返回错误。
+    pub fn submit(&self, sub: Submission) -> Result<(), MobileError> {
+        self.submitter().submit(sub)
+    }
+
+    /// 等待下一条事件；流任务退出后返回 `None`。
+    pub async fn recv(&mut self) -> Option<StreamEvent> {
+        self.events.recv().await
+    }
+
+    /// 非阻塞读取一条事件。
+    pub fn try_recv(&mut self) -> Result<StreamEvent, mpsc::error::TryRecvError> {
+        self.events.try_recv()
+    }
+
+    /// 单独取出提交端，事件仍留在 `self` 里接收。
+    pub fn submitter(&self) -> SessionSubmitter {
+        SessionSubmitter {
+            cmd_tx: self.cmd_tx.clone(),
+        }
+    }
+
+    /// 拆成提交端与事件接收端：接收端交给收事件的任务独占，提交端留在界面层。
+    ///
+    /// 两端都丢弃后流任务才会关闭连接。
+    pub fn into_parts(self) -> (SessionSubmitter, SessionEvents) {
+        (
+            SessionSubmitter {
+                cmd_tx: self.cmd_tx,
+            },
+            SessionEvents {
+                events: self.events,
+            },
+        )
+    }
+}
+
+enum Outcome {
+    Closed { reason: String, opened: bool },
+    Failed { code: String, message: String },
+    Shutdown,
+}
+
+async fn run_loop(
+    client: Arc<PeerClient>,
+    target: SessionTarget,
+    mut cmds: mpsc::UnboundedReceiver<SessionCommand>,
+    ev: mpsc::UnboundedSender<StreamEvent>,
+) {
+    let url = client.ws_url("/v1/ws/session", &target.params());
+    let mut retry: u32 = 0;
+    loop {
+        match connect_once(&url, &mut cmds, &ev).await {
+            Outcome::Shutdown => break,
+            Outcome::Failed { code, message } => {
+                log::warn!("会话流被桌面端拒绝（{code}）：{message}");
+                let _ = ev.send(StreamEvent::Failed { code, message });
+                break;
+            }
+            Outcome::Closed { reason, opened } => {
+                if opened {
+                    retry = 0;
+                }
+                let delay = Duration::from_millis(
+                    BACKOFF_BASE_MS
+                        .saturating_mul(1u64 << retry.min(4))
+                        .min(BACKOFF_MAX_MS),
+                );
+                retry = retry.saturating_add(1);
+                log::info!("会话流断开（{reason}），{} ms 后重连", delay.as_millis());
+                if ev.send(StreamEvent::Closed { reason }).is_err() {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    cmd = cmds.recv() => {
+                        if cmd.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn connect_once(
+    url: &str,
+    cmds: &mut mpsc::UnboundedReceiver<SessionCommand>,
+    ev: &mpsc::UnboundedSender<StreamEvent>,
+) -> Outcome {
+    let connected = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(url, None, true),
+    )
+    .await;
+    let (ws, _resp) = match connected {
+        Err(_) => {
+            return Outcome::Closed {
+                reason: "连接超时（>10s，可能经 DERP 中继或桌面端服务未开启）".into(),
+                opened: false,
+            };
+        }
+        Ok(Err(e)) => {
+            return Outcome::Closed {
+                reason: describe_ws_error(e),
+                opened: false,
+            };
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    if ev.send(StreamEvent::Opened).is_err() {
+        return Outcome::Shutdown;
+    }
+
+    let (mut sink, mut stream) = ws.split();
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping.tick().await; // interval 的首个 tick 立即完成，跳过。
+    let mut first_frame = true;
+
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => match cmd {
+                Some(SessionCommand::Submit(sub)) => {
+                    let text = serde_json::to_string(&sub).unwrap_or_default();
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        return Outcome::Closed { reason: "发送提交失败".into(), opened: true };
+                    }
+                }
+                None => {
+                    let _ = sink.send(Message::Close(None)).await;
+                    return Outcome::Shutdown;
+                }
+            },
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Text(txt))) => {
+                    let txt = txt.as_str();
+                    if first_frame
+                        && let Some(rejected) = open_rejection(txt)
+                    {
+                        return rejected;
+                    }
+                    first_frame = false;
+                    let delivered = match serde_json::from_str::<WireEvent>(txt) {
+                        Ok(we) => match we.msg {
+                            WireEventMsg::Known(msg) => ev.send(StreamEvent::Event(Event {
+                                id: we.id,
+                                msg: *msg,
+                                seq: we.seq,
+                            })),
+                            WireEventMsg::Unknown(u) => ev.send(StreamEvent::Unknown {
+                                raw_type: u.raw_type,
+                                payload: u.payload,
+                            }),
+                        },
+                        Err(e) => {
+                            log::warn!("忽略无法解析的会话帧：{e}");
+                            Ok(())
+                        }
+                    };
+                    if delivered.is_err() {
+                        return Outcome::Shutdown;
+                    }
+                }
+                Some(Ok(Message::Close(_))) => {
+                    return Outcome::Closed { reason: "桌面端关闭了会话流".into(), opened: true };
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    return Outcome::Closed { reason: describe_ws_error(e), opened: true };
+                }
+                None => return Outcome::Closed { reason: "连接已断开".into(), opened: true },
+            },
+            _ = ping.tick() => {
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return Outcome::Closed { reason: "连接已失效".into(), opened: true };
+                }
+            }
+        }
+    }
+}
+
+/// 首帧若是打开阶段拒绝（`tailscale_ws_open_failed` 错误事件或 `{"error": …}`），返回终止结果。
+fn open_rejection(txt: &str) -> Option<Outcome> {
+    let v: Value = serde_json::from_str(txt).ok()?;
+    let msg = v.get("msg");
+    if msg.and_then(|m| m.get("type")).and_then(Value::as_str) == Some("error")
+        && msg.and_then(|m| m.get("code")).and_then(Value::as_str) == Some(OPEN_FAILED_CODE)
+    {
+        let message = msg
+            .and_then(|m| m.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        return Some(Outcome::Failed {
+            code: OPEN_FAILED_CODE.into(),
+            message,
+        });
+    }
+    let error = v.get("error").and_then(Value::as_str)?;
+    Some(Outcome::Failed {
+        code: "open_rejected".into(),
+        message: error.to_string(),
+    })
+}

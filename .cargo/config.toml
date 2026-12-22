@@ -1,0 +1,6 @@
+# 构建期环境变量。
+[env]
+# Android 上 fontconfig 无法在构建期链接，gpui-mobile 要求改为运行期 dlopen。
+RUST_FONTCONFIG_DLOPEN = "on"
+# iOS 部署目标，供 C 依赖与链接器使用（与 platform/ios/project.yml 保持一致）。
+IPHONEOS_DEPLOYMENT_TARGET = "16.0"

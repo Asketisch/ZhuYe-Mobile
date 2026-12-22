@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleDisplayName</key>
+    <string>ZhuYe Mobile</string>
+    <key>CFBundleExecutable</key>
+    <string>ZhuYeMobile</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.asketisch.zhuyemobile</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>ZhuYe Mobile</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true />
+    <key>UILaunchStoryboardName</key>
+    <string>LaunchScreen</string>
+    <key>UIRequiredDeviceCapabilities</key>
+    <array>
+        <string>metal</string>
+    </array>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <key>UIStatusBarHidden</key>
+    <false />
+    <key>UIViewControllerBasedStatusBarAppearance</key>
+    <true />
+    <key>UIUserInterfaceStyle</key>
+    <string>Dark</string>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true />
+    <key>UIRequiresFullScreen</key>
+    <true />
+    <!-- 桌面端的 remote-connect 走明文 HTTP / WebSocket（由 Tailscale 隧道或本机回环承载），
+         需要放开 ATS；不会关闭 TLS 证书校验（应用内 HTTPS 请求仍走 rustls + 内置根证书）。 -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true />
+        <key>NSAllowsLocalNetworking</key>
+        <true />
+    </dict>
+    <!-- iOS 14+ 访问局域网地址（如 192.168.x.x 调试或同网段桌面端）时系统会请求本地网络权限。 -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>连接同一网络中的 ZhuYe 桌面端。</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLName</key>
+            <string>com.asketisch.zhuyemobile</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>zhuye</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

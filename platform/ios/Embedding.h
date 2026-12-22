@@ -1,0 +1,21 @@
+// ZhuYe Mobile 导出给宿主的 C 接口（定义在 crates/zhuye-mobile-app/src/platform/ios.rs）。
+//
+// 本文件同时是 Swift 的桥接头（SWIFT_OBJC_BRIDGING_HEADER），因此把 gpui_ios.h 一并引入，
+// Swift 侧才能看到 gpui_ios_* 的声明。
+#import <UIKit/UIKit.h>
+#include <stdbool.h>
+#include "gpui_ios.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 登记启动回调（创建主窗口）；须在主线程、`zhuye_ios_run` 之前调用。
+void zhuye_ios_register_app(void);
+
+/// 启动 GPUI 运行循环，立即返回；窗口在原生视图就绪后创建。
+void zhuye_ios_run(void);
+
+#ifdef __cplusplus
+}
+#endif

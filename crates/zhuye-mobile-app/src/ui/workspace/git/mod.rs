@@ -1,0 +1,308 @@
+//! Git：分支状态、暂存 / 取消暂存、按文件查看改动、提交与提交记录。
+//!
+//! 数据全部来自桌面端（均为 POST）：`/v1/git/status`、`/v1/git/working-diff`、
+//! `/v1/git/stage|unstage|commit`、`/v1/git/log`。整棵工作树的 diff 只拉一次，
+//! 按文件切分后折叠在各自的条目下。行级渲染见 [`rows`]。
+
+mod rows;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, Subscription, Window, div,
+    prelude::*,
+};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, IconName, Sizable,
+    input::{InputEvent, Textarea, TextareaState},
+};
+use zhuye_mobile_core::{
+    MobileError, PeerClient,
+    protocol::{GitLogEntry, GitStatus},
+};
+
+use crate::platform;
+use crate::state::{AppState, Nav, ToastLevel, spawn_io};
+use crate::ui::workspace::diff::{FileDiff, parse_unified_diff};
+use crate::ui::{card, empty_hint, error_box, loading_row, page, section_title};
+use rows::{branch_card, entry_row, log_row};
+
+/// 提交记录最多显示条数。
+const LOG_LIMIT: usize = 30;
+
+/// 一次刷新拿到的全部数据。
+struct Loaded {
+    status: GitStatus,
+    /// 整棵工作树的 diff，已按文件切分；桌面端不支持该接口时为空。
+    diffs: Vec<FileDiff>,
+    log: Vec<GitLogEntry>,
+}
+
+async fn load(client: Arc<PeerClient>, workspace: String) -> Result<Loaded, MobileError> {
+    let (status, diff, log) = futures::future::join3(
+        client.git_status(&workspace),
+        client.git_working_diff(&workspace),
+        client.git_log(&workspace, Some(LOG_LIMIT)),
+    )
+    .await;
+    // diff 与日志失败不影响展示状态；status 失败才算整页失败。
+    Ok(Loaded {
+        status: status?,
+        diffs: diff
+            .map(|text| parse_unified_diff(&text))
+            .unwrap_or_default(),
+        log: log.unwrap_or_default(),
+    })
+}
+
+pub struct GitView {
+    app: Entity<AppState>,
+    peer_id: String,
+    workspace: String,
+    window: AnyWindowHandle,
+    loaded: Option<Loaded>,
+    /// 展开了 diff 的文件路径。
+    expanded: HashSet<String>,
+    message: Entity<TextareaState>,
+    loading: bool,
+    /// 暂存 / 提交等写操作进行中。
+    busy: bool,
+    error: Option<String>,
+    writable: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GitView {
+    pub fn new(
+        app: Entity<AppState>,
+        peer_id: &str,
+        workspace: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 6)
+                .placeholder("提交说明")
+        });
+        let subscription = cx.subscribe_in(&message, window, |this, _, ev, window, cx| {
+            this.on_message_event(ev, window, cx)
+        });
+        let writable = app.read(cx).can_write(peer_id);
+        let mut this = Self {
+            app,
+            peer_id: peer_id.to_owned(),
+            workspace: workspace.to_owned(),
+            window: window.window_handle(),
+            loaded: None,
+            expanded: HashSet::new(),
+            message,
+            loading: false,
+            busy: false,
+            error: None,
+            writable,
+            _subscriptions: vec![subscription],
+        };
+        this.refresh(cx);
+        this
+    }
+
+    fn client(&self, cx: &App) -> Result<Arc<PeerClient>, MobileError> {
+        self.app.read(cx).client(&self.peer_id).map(Arc::new)
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let client = match self.client(cx) {
+            Ok(client) => client,
+            Err(e) => {
+                self.loading = false;
+                self.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.loading = true;
+        self.error = None;
+        let workspace = self.workspace.clone();
+        let runtime = self.app.read(cx).runtime.clone();
+        spawn_io(cx, &runtime, load(client, workspace), |this, result, cx| {
+            this.loading = false;
+            match result {
+                Ok(loaded) => this.loaded = Some(loaded),
+                Err(e) => this.error = Some(e.to_string()),
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn on_message_event(&mut self, ev: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Focus => platform::show_keyboard(),
+            InputEvent::Blur => platform::hide_keyboard(),
+            _ => cx.notify(),
+        }
+    }
+
+    fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// 暂存 / 取消暂存后整体刷新，以桌面端返回的状态为准。
+    fn set_staged(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let client = match self.client(cx) {
+            Ok(client) => client,
+            Err(e) => {
+                self.app.update(cx, |app, cx| app.toast_error(&e, cx));
+                return;
+            }
+        };
+        self.busy = true;
+        let workspace = self.workspace.clone();
+        let runtime = self.app.read(cx).runtime.clone();
+        spawn_io(
+            cx,
+            &runtime,
+            async move {
+                let paths = [path];
+                if staged {
+                    client.git_unstage(&workspace, &paths).await
+                } else {
+                    client.git_stage(&workspace, &paths).await
+                }
+            },
+            |this, result, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => this.refresh(cx),
+                    Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let text = self.message.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            self.app.update(cx, |app, cx| {
+                app.toast(ToastLevel::Info, "请填写提交说明", cx)
+            });
+            return;
+        }
+        let client = match self.client(cx) {
+            Ok(client) => client,
+            Err(e) => {
+                self.app.update(cx, |app, cx| app.toast_error(&e, cx));
+                return;
+            }
+        };
+        self.busy = true;
+        let workspace = self.workspace.clone();
+        let runtime = self.app.read(cx).runtime.clone();
+        spawn_io(
+            cx,
+            &runtime,
+            async move { client.git_commit(&workspace, &text).await },
+            |this, result, cx| {
+                this.busy = false;
+                match result {
+                    Ok(summary) => {
+                        this.clear_message(cx);
+                        this.app.update(cx, |app, cx| {
+                            app.toast(ToastLevel::Success, format!("已提交：{summary}"), cx)
+                        });
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// 清空提交说明。`set_value` 需要 `Window`，经窗口句柄取得。
+    fn clear_message(&self, cx: &mut Context<Self>) {
+        let message = self.message.clone();
+        let _ = self.window.update(cx, move |_, window, cx| {
+            message.update(cx, |state, cx| state.set_value("", window, cx));
+        });
+    }
+}
+
+impl EventEmitter<Nav> for GitView {}
+
+impl Render for GitView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty_message = self.message.read(cx).value().trim().is_empty();
+        let mut body = page("git-page");
+        if let Some(msg) = &self.error {
+            body = body.child(error_box(msg.clone(), cx));
+        }
+        if self.loading && self.loaded.is_none() {
+            body = body.child(loading_row("正在读取 Git 状态…", cx));
+        }
+        let Some(loaded) = &self.loaded else {
+            return body;
+        };
+        if !loaded.status.is_repo {
+            return body.child(empty_hint("这个工作区不是 Git 仓库", cx));
+        }
+
+        body = body.child(branch_card(self, cx));
+        if self.writable {
+            body = body.child(
+                card(cx)
+                    .child(Textarea::new(&self.message).appearance(false))
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("git-commit")
+                                .primary()
+                                .small()
+                                .icon(IconName::Check)
+                                .label(if self.busy {
+                                    "提交中…"
+                                } else {
+                                    "提交已暂存的改动"
+                                })
+                                .disabled(empty_message || self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
+                        ),
+                    ),
+            );
+        } else {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child("只读：桌面端未允许远程写入"),
+            );
+        }
+
+        let entries = &loaded.status.entries;
+        body = body.child(section_title(format!("改动 ({})", entries.len()), cx));
+        if entries.is_empty() {
+            body = body.child(empty_hint("工作区是干净的", cx));
+        }
+        let rows: Vec<AnyElement> = entries
+            .iter()
+            .map(|entry| entry_row(self, entry, cx))
+            .collect();
+        body.children(rows)
+            .child(section_title("提交记录", cx))
+            .children(loaded.log.iter().map(|entry| log_row(entry, cx)))
+    }
+}

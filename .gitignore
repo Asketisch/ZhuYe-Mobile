@@ -1,0 +1,17 @@
+/target/
+
+# XcodeGen 生成物
+/platform/ios/*.xcodeproj/
+/platform/ios/build/
+*.ipa
+*.dSYM.zip
+
+# Android 构建产物与 cargo-ndk 输出
+/platform/android/gradle/.gradle/
+/platform/android/gradle/**/build/
+/platform/android/gradle/app/src/main/jniLibs/
+/platform/android/gradle/local.properties
+*.apk
+*.aab
+
+.DS_Store

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+（API 31）起由系统绘制启动画面，这里同时给出系统属性。 -->
+<resources>
+    <style name="GpuiSplashTheme" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/zhuye_surface</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/GpuiTheme</item>
+        <item name="android:windowSplashScreenBackground">@color/zhuye_surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

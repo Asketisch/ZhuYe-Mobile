@@ -1,0 +1,32 @@
+[package]
+name = "zhuye-mobile-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "烛夜移动端核心：remote-connect Sidecar（Tailscale P2P / 移动端 API）的纯 Rust 客户端，零 GUI 依赖"
+
+[lints]
+workspace = true
+
+[lib]
+name = "zhuye_mobile_core"
+path = "src/lib.rs"
+
+[dependencies]
+zhuye-protocol = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+base64 = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

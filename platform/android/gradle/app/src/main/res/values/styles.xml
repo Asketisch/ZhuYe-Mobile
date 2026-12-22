@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用主题（与 gpui-mobile 示例相同）：
+  - 窗口背景取应用底色，消除启动画面到第一帧之间的黑闪；
+  - 不全屏，保留状态栏与导航栏并由 GPUI 按安全区排版；
+  - 关闭系统默认的窗口动画与内容转场，避免切换时闪烁。
+-->
+<resources>
+    <style name="GpuiTheme" parent="@android:style/Theme.NoTitleBar">
+        <item name="android:windowBackground">@color/zhuye_surface</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:hardwareAccelerated">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:statusBarColor">@color/zhuye_surface</item>
+        <item name="android:navigationBarColor">@color/zhuye_surface</item>
+        <item name="android:windowContentTransitions">false</item>
+    </style>
+
+    <!-- 启动画面：GpuiActivity 调用 installSplashScreen()，并保持到 Rust 侧初始化完成。 -->
+    <style name="GpuiSplashTheme" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/zhuye_surface</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/GpuiTheme</item>
+    </style>
+</resources>

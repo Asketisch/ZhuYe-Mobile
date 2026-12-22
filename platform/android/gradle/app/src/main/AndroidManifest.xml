@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  ZhuYe Mobile 的清单。
+
+  - 用 NativeActivity 托管整个应用：生命周期由 Rust 侧的 `android_main` 接管。
+  - `android.app.lib_name` 指向 Rust 的 cdylib 名（不带 lib 前缀与 .so 后缀），由 build.gradle.kts 的占位符注入。
+  - `configChanges` 阻止旋转、键盘等常见变化时重建 Activity（gpui-mobile 已知在重建时会 panic）。
+  - 深链 `zhuye://add?url=…`：在桌面端点「分享到手机」后，从其它应用打开该链接即可预填添加设备页。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 连接桌面端的 remote-connect 服务（HTTP + WebSocket）。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 没有 Vulkan 的设备回退到 OpenGL ES。 -->
+    <uses-feature
+        android:name="android.hardware.vulkan.level"
+        android:required="false"
+        android:version="0"
+    />
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="false"
+        android:version="0x00401000"
+    />
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false"
+    />
+
+    <!-- usesCleartextTraffic：桌面端的 remote-connect 走明文 HTTP / WebSocket，流量由 Tailscale 隧道加密。 -->
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/GpuiTheme"
+        android:usesCleartextTraffic="true"
+    >
+
+        <activity
+            android:name="dev.gpui.mobile.GpuiActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="unspecified"
+            android:theme="@style/GpuiSplashTheme"
+            android:windowSoftInputMode="adjustResize"
+        >
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="${nativeLibraryName}"
+            />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="zhuye" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

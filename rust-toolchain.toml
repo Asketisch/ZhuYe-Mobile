@@ -1,0 +1,4 @@
+[toolchain]
+# 与 ZhuYe-Desktop 及 gpui-mobile 的 CI 一致：跟随 stable（需 1.100+）。
+channel = "stable"
+components = ["rustfmt", "clippy"]

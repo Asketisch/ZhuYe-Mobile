@@ -1,0 +1,80 @@
+//! 调色板与尺寸计算测试。
+
+use gpui::{px, size};
+
+use super::{Palette, ansi_rgb, fit, indexed_rgb, resolve};
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+fn palette() -> Palette {
+    Palette {
+        fg: gpui::rgb(0xeeeeee).into(),
+        bg: gpui::rgb(0x111111).into(),
+    }
+}
+
+#[test]
+fn indexed_palette_follows_xterm() {
+    assert_eq!(ansi_rgb(1), gpui::rgb(0xcd0000));
+    assert_eq!(ansi_rgb(9), gpui::rgb(0xff0000));
+    // 色立方：16 号是纯黑，231 号是纯白，196 号是纯红。
+    assert_eq!(indexed_rgb(16), gpui::rgb(0x000000));
+    assert_eq!(indexed_rgb(231), gpui::rgb(0xffffff));
+    assert_eq!(indexed_rgb(196), gpui::rgb(0xff0000));
+    // 灰阶：232 号是 8，255 号是 238。
+    assert_eq!(indexed_rgb(232), gpui::rgb(0x080808));
+    assert_eq!(indexed_rgb(255), gpui::rgb(0xeeeeee));
+}
+
+#[test]
+fn fit_counts_cells_with_padding() {
+    let metrics = super::Metrics {
+        font: gpui::Font::default(),
+        font_size: px(13.),
+        cell_w: px(8.),
+        line_h: px(18.),
+    };
+    // 100 宽：两侧各 6 的留白，剩 88 → 11 列；50 高：剩 38 → 2 行（每行 18）。
+    assert_eq!(
+        fit(size(px(100.), px(50.)), &metrics),
+        super::GridSize { cols: 11, rows: 2 }
+    );
+    // 区域再小也保底 2 列 1 行，不会出现 0 列。
+    assert_eq!(
+        fit(size(px(3.), px(3.)), &metrics),
+        super::GridSize { cols: 2, rows: 1 }
+    );
+}
+
+#[test]
+fn colors_resolve_through_overrides_theme_and_palette() {
+    let colors = Colors::default();
+    let p = palette();
+    assert_eq!(
+        resolve(Color::Named(NamedColor::Foreground), &colors, &p),
+        p.fg
+    );
+    assert_eq!(
+        resolve(Color::Named(NamedColor::Background), &colors, &p),
+        p.bg
+    );
+    assert_eq!(
+        resolve(Color::Indexed(196), &colors, &p),
+        gpui::Hsla::from(gpui::rgb(0xff0000))
+    );
+    assert_eq!(
+        resolve(
+            Color::Spec(alacritty_terminal::vte::ansi::Rgb { r: 1, g: 2, b: 3 }),
+            &colors,
+            &p
+        ),
+        gpui::Hsla::from(gpui::rgb(0x010203))
+    );
+    // 桌面端改过调色板时优先用它。
+    let mut colors = Colors::default();
+    colors[NamedColor::Foreground] = Some(alacritty_terminal::vte::ansi::Rgb { r: 9, g: 9, b: 9 });
+    assert_eq!(
+        resolve(Color::Named(NamedColor::Foreground), &colors, &p),
+        gpui::Hsla::from(gpui::rgb(0x090909))
+    );
+}

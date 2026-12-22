@@ -1,0 +1,92 @@
+[workspace]
+resolver = "3"
+members = ["crates/zhuye-mobile-core", "crates/zhuye-mobile-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# gpui-mobile 要求 Rust 1.100+；本仓库所有 crate 统一沿用。
+rust-version = "1.100"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+# lint 组必须比单条规则优先级低，否则 clippy 会拒绝同时配置。
+all = { level = "deny", priority = -1 }
+# 与上游 ZhuYe-Desktop 的宽松清单保持一致，避免为了 lint 改写自然写法。
+allow_attributes = "allow"
+allow_attributes_without_reason = "allow"
+collapsible_if = "allow"
+collapsible_else_if = "allow"
+comparison_chain = "allow"
+items_after_statements = "allow"
+map_entry = "allow"
+match_same_arms = "allow"
+new_without_default = "allow"
+nonminimal_bool = "allow"
+question_mark = "allow"
+single_match_else = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[workspace.dependencies]
+zhuye-mobile-core = { path = "crates/zhuye-mobile-core" }
+
+# ── GPUI 技术栈（版本组合与 gpui-mobile 示例工程 CI 验证过的一致，升级须整体进行）──
+gpui = { version = "=0.3.0", default-features = false }
+# `gpui-pre` 特性名在 GPUI Kit 1.x 线上选择的是官方 GPUI 0.3.0；`assets` 是组件库内置的 Lucide 默认图标集。
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "5e6fdb4bd721185b574735f66b1cba4386707f07", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+] }
+# GPUI `HttpClient` 的 reqwest 实现（与 gpui-kit 同仓库同 rev）；crate 名与 reqwest 自身同名，故重命名为 `reqwest_client`。
+reqwest_client = { package = "gpui-kit-native-http", git = "https://github.com/longbridge/gpui-kit", rev = "5e6fdb4bd721185b574735f66b1cba4386707f07" }
+# iOS / Android 平台层。上游没有 tag，只能钉提交；仅启用本应用用到的 package，
+# 避免把相机、定位、通讯录等无关代码编译进安装包。
+gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "e6d13324f26fda51a78ff8ecdad6794e65c33878", default-features = false, features = [
+    "path_provider",
+    "clipboard",
+    "deeplink",
+] }
+
+# ── ZhuYe 会话线协议（Submission / Op / Event / SessionInfo / RolloutRecord）──
+# 上游包名为 `protocol`（lib 名 `zhuye_protocol`），与 ZhuYe-Plugins 的引用方式一致。
+zhuye-protocol = { git = "https://github.com/Asketisch/ZhuYe.git", rev = "190fef4d1b91f6da21b7402d169aa05287cb421a", package = "protocol" }
+
+# ── 网络与异步 ──
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+# `rustls-tls-webpki-roots`：iOS 上系统根证书在 rustls native-roots 下不可用，
+# 统一使用内置 Mozilla 根证书；绝不关闭证书校验。
+reqwest = { version = "0.12.15", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures = "0.3"
+
+# ── 序列化与基础 ──
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+log = "0.4"
+
+# ── 终端模拟（与桌面端同一 VT 解析器）──
+alacritty_terminal = "0.26"
+
+# ── Android 宿主 ──
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.15"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+# 依赖以轻度优化编译，保证模拟器 / 真机上的调试包可交互；自身代码保持快速增量编译。
+opt-level = 0

@@ -1,0 +1,47 @@
+[package]
+name = "zhuye-mobile-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "烛夜移动端：remote-connect（Tailscale）的纯 Rust GPUI 客户端，支持 iOS / Android"
+
+[lints]
+workspace = true
+
+[lib]
+# staticlib 供 iOS Xcode 工程 `-force_load`；cdylib 供 Android `NativeActivity` 加载；
+# rlib 供 macOS 预览二进制复用同一份界面代码。
+name = "zhuye_mobile_app"
+crate-type = ["cdylib", "staticlib", "rlib"]
+path = "src/lib.rs"
+
+# macOS 预览入口：手机尺寸窗口，用于本机快速迭代与端到端验证。
+[[bin]]
+name = "zhuye-mobile-preview"
+path = "src/bin/preview.rs"
+
+[dependencies]
+zhuye-mobile-core = { workspace = true }
+# 界面层直接用到回执枚举（`ReviewDecision` / `PlanApprovalChoice` / `Answer`）与实时事件类型。
+zhuye-protocol = { workspace = true }
+
+gpui = { workspace = true }
+gpui-kit = { workspace = true }
+reqwest_client = { workspace = true }
+gpui-mobile = { workspace = true }
+
+alacritty_terminal = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+uuid = { workspace = true }
+log = { workspace = true }
+url = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { workspace = true }
+android_logger = { workspace = true }

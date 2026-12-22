@@ -1,0 +1,15 @@
+//! 事件归约：把会话快照与 `Event` 流折叠为可直接渲染的聊天模型。
+//!
+//! 逐条对齐内嵌 PWA `server/web/app.js` 的 `handleEvent` / `renderSnapshotRecords` /
+//! `renderPendingDock`，但以纯函数 + 单元测试实现，不依赖任何界面框架。
+
+mod chat_model;
+mod pending;
+mod text;
+
+pub use chat_model::{ChatItem, ChatModel, Role, ToolState};
+pub use pending::{PendingCard, PendingKind};
+pub use text::{extract_text, pretty_json};
+
+#[cfg(test)]
+mod tests;

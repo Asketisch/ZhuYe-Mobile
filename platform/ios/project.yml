@@ -1,0 +1,112 @@
+# XcodeGen 规格：生成 ZhuYeMobile.xcodeproj。
+#
+# 推荐用 `scripts/build-ios.sh` 构建：它先编 Rust 静态库，再把下面两个环境变量交给 XcodeGen。
+# 手动执行 `xcodegen generate --spec platform/ios/project.yml` 时也需先设置它们：
+#
+#   ZHUYE_RUST_TARGET  Rust 目标三元组：模拟器按本机架构选 aarch64-apple-ios-sim / x86_64-apple-ios，
+#                      真机为 aarch64-apple-ios
+#   ZHUYE_ARCHS        Xcode 架构：arm64 或 x86_64（与三元组一致）
+#
+# 未设置时 XcodeGen 会保留字面量 ${…}，链接阶段会找不到静态库。
+name: ZhuYeMobile
+options:
+  bundleIdPrefix: com.asketisch
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+  createIntermediateGroups: true
+
+targets:
+  ZhuYeMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: App.swift
+        type: file
+        buildPhase: sources
+      - path: Embedding.h
+        type: file
+        buildPhase: headers
+      - path: gpui_ios.h
+        type: file
+        buildPhase: headers
+      - path: LaunchScreen.storyboard
+        type: file
+        buildPhase: resources
+      - path: Assets.xcassets
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.asketisch.zhuyemobile
+        PRODUCT_NAME: ZhuYeMobile
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        CODE_SIGN_STYLE: Automatic
+        # 真机构建：在 Xcode 里为 target 选择你的开发者团队，或构建时传环境变量 DEVELOPMENT_TEAM=XXXXXXXXXX。
+        DEVELOPMENT_TEAM: ""
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Embedding.h
+        CLANG_ENABLE_MODULES: YES
+        CLANG_ENABLE_OBJC_ARC: YES
+        ENABLE_BITCODE: NO
+        # 关掉 Xcode 16 的调试动态库执行器：静态链接 Rust 库，动态加载器方案在真机上会失败。
+        ENABLE_DEBUG_DYLIB: NO
+        OTHER_LINK_BINARY_WITH_LIBRARIES_SECTION_TYPE: static
+        DEAD_CODE_STRIPPING: NO
+        # 用显式 .a 路径 + -force_load，避免链接器挑中同目录下的 .dylib，也保证 Rust 导出符号不被裁掉。
+        OTHER_LDFLAGS:
+          - "-force_load"
+          - "$(ZHUYE_STATIC_LIB)"
+          - "-lc++"
+          - "-framework UIKit"
+          - "-framework Metal"
+          - "-framework MetalKit"
+          - "-framework QuartzCore"
+          - "-framework CoreGraphics"
+          - "-framework CoreText"
+          - "-framework CoreFoundation"
+          - "-framework Foundation"
+          - "-framework Security"
+          - "-framework SystemConfiguration"
+          - "-framework AudioToolbox"
+          - "-framework WebKit"
+          - "-framework CoreMedia"
+          - "-framework AVFoundation"
+          - "-framework LocalAuthentication"
+          - "-framework Contacts"
+          - "-framework EventKit"
+          - "-framework StoreKit"
+          - "-framework LinkPresentation"
+          - "-framework CoreMotion"
+          - "-ObjC"
+        HEADER_SEARCH_PATHS:
+          - "$(PROJECT_DIR)"
+        ARCHS: "${ZHUYE_ARCHS}"
+        VALID_ARCHS: "${ZHUYE_ARCHS}"
+        ONLY_ACTIVE_ARCH: YES
+        # Rust 静态库按 target/<三元组>/<配置>/ 存放（Debug → debug，Release → release）。
+        ZHUYE_STATIC_LIB: "$(PROJECT_DIR)/../../target/${ZHUYE_RUST_TARGET}/$(CONFIGURATION:lower)/libzhuye_mobile_app.a"
+      configs:
+        Debug:
+          GCC_OPTIMIZATION_LEVEL: "0"
+          DEBUG_INFORMATION_FORMAT: "dwarf-with-dsym"
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+        Release:
+          GCC_OPTIMIZATION_LEVEL: "s"
+          DEBUG_INFORMATION_FORMAT: "dwarf-with-dsym"
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+# 生成共享 scheme，`xcodebuild -scheme ZhuYeMobile` 与 Xcode 均有入口。
+schemes:
+  ZhuYeMobile:
+    build:
+      targets:
+        ZhuYeMobile: all
+    run:
+      config: Debug
+    archive:
+      config: Release

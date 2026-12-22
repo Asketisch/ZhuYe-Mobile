@@ -1,0 +1,26 @@
+ZhuYe Mobile
+Copyright 2026 ZhuYe contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software and assets from the following sources:
+
+* gpui-mobile (https://github.com/itsbalamurali/gpui-mobile), pinned at commit
+  e6d13324f26fda51a78ff8ecdad6794e65c33878, licensed under
+  GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0; used under the
+  Apache-2.0 option.
+  - `platform/ios/gpui_ios.h` is a verbatim copy of its `example/ios/gpui_ios.h`.
+  - `platform/ios/App.swift` and `platform/android/gradle/` are adapted from its
+    example host projects.
+
+* Noto Color Emoji (https://github.com/googlefonts/noto-emoji), Copyright 2022
+  Google Inc., licensed under the SIL Open Font License, Version 1.1.
+  - Bundled for Android as `platform/android/gradle/app/src/main/assets/fonts/NotoColorEmoji.ttf`;
+    the license text is next to it in `OFL.txt`.
+
+* zhuye-protocol (https://github.com/Asketisch/ZhuYe), Apache-2.0, and the
+  remote-connect wire types from ZhuYe-Desktop (`crates/remote-ipc`), Apache-2.0.
+  - DTO shapes under `crates/zhuye-mobile-core/src/protocol/` mirror them.
+
+Rust dependencies are listed in `Cargo.lock`; each is distributed under its own
+license (predominantly Apache-2.0 or MIT).

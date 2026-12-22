@@ -1,0 +1,90 @@
+// app 模块：把预先编译好的 Rust 库打包成使用 NativeActivity 的 APK。
+//
+// 必要的输入：
+//   - app/src/main/jniLibs/<abi>/libzhuye_mobile_app.so   （scripts/build-android.sh 生成）
+//   - -PGPUI_MOBILE_SRC=<gpui-mobile 源码目录>              （Java 胶水的来源，脚本用 cargo metadata 解析）
+//
+// 可选：-Pzhuye.abis=arm64-v8a,x86_64 决定打包哪些 ABI（默认只有 arm64-v8a；x86_64 供模拟器调试）。
+
+plugins {
+    id("com.android.application")
+}
+
+val gpuiMobileSrc = (project.findProperty("GPUI_MOBILE_SRC") as String?)
+    ?: error("需要 -PGPUI_MOBILE_SRC=<gpui-mobile 源码目录>（scripts/build-android.sh 会自动传入）")
+val abis = ((project.findProperty("zhuye.abis") as String?) ?: "arm64-v8a")
+    .split(',')
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+
+android {
+    namespace = "com.asketisch.zhuyemobile"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.asketisch.zhuyemobile"
+        minSdk = 26 // Vulkan 1.0 从 API 26 起才是硬性要求
+        targetSdk = 34
+        versionCode = 1
+        versionName = "0.1.0"
+
+        ndk {
+            abiFilters += abis
+        }
+
+        // 清单里的 ${nativeLibraryName}：NativeActivity 据此加载 Rust 的 cdylib。
+        manifestPlaceholders["nativeLibraryName"] = "zhuye_mobile_app"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            isDebuggable = true
+        }
+    }
+
+    // 不用 CMake / ndk-build：Rust 库由 cargo-ndk 在 Gradle 之外编译。
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs")
+            // gpui-mobile 的 Java 胶水：核心（GpuiActivity / 输入法 / 平台视图）加上本项目启用了的包。
+            // 它们位于 gpui-mobile 源码树的 src/ 之下（与上游示例的 crateSrc 指向一致），
+            // 不复制到仓库里，升级 gpui-mobile 时自动跟随。
+            val crateSrc = File(gpuiMobileSrc, "src")
+            java.srcDirs(
+                File(crateSrc, "android/java"),
+                File(crateSrc, "packages/clipboard/java"),
+                File(crateSrc, "packages/deeplink/java"),
+            )
+        }
+    }
+
+    packaging {
+        // Rust 库在 release 下已经由 cargo strip 过，Gradle 再 strip 会破坏回溯符号。
+        jniLibs {
+            keepDebugSymbols += abis.map { "*/$it/libzhuye_mobile_app.so" }
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+dependencies {
+    // GpuiActivity 用 SplashScreen 兼容库把启动画面保持到 Rust 侧初始化完成。
+    implementation("androidx.core:core:1.12.0")
+    implementation("androidx.core:core-splashscreen:1.0.1")
+}
