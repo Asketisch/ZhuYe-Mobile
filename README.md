@@ -3,6 +3,7 @@
 [ZhuYe 桌面端](../ZhuYe-Desktop) **remote-connect（Tailscale）服务** 的纯 Rust 原生移动客户端：用
 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) + [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
 + [gpui-kit](https://github.com/longbridge/gpui-kit) 直接渲染界面，支持 **iOS 与 Android**，功能对齐桌面端内嵌的移动端 PWA。
+**发布平台只有 iOS 与 Android**；macOS 仅用于本机开发调试（预览窗口），不发布 macOS 版本。
 
 手机是**控制端与显示器**：不跑模型、不跑 agent。会话、文件、Git、终端的所有操作都发往桌面端的
 `zhuye-remote-host`（`remote-connect` 扩展的 sidecar，默认监听 `:4732`），由桌面端执行。
@@ -60,7 +61,7 @@ scripts/bootstrap-env.sh
 `platform-tools` / `platforms;android-34` / `build-tools;34.0.0` / `ndk;27.3.13750724` / 模拟器与系统镜像。
 可重复执行，已就绪的会跳过；也可 `--with-android` / `--with-jdk` / `--with-xcodegen` 单独装。
 
-### 1. 本机预览（不需要模拟器）
+### 1. 本机预览（不需要模拟器；仅供开发调试，不发布 macOS）
 
 与移动端完全同一份界面代码，在 macOS 上开一个手机尺寸的窗口；`--mock` 会顺带启动内置模拟服务端（端口 4733）：
 
@@ -132,7 +133,7 @@ scripts/check.sh            # cargo fmt --check + clippy（--workspace --all-tar
 ZhuYe-Mobile/
 ├── crates/
 │   ├── zhuye-mobile-core/   协议镜像、配对、存储、运行时、HTTP/WS 客户端、事件归约、ops、mock_sidecar 示例
-│   └── zhuye-mobile-app/    GPUI 界面（设备 / 会话 / 工作区 / 终端）、三平台入口、macOS 预览
+│   └── zhuye-mobile-app/    GPUI 界面（设备 / 会话 / 工作区 / 终端）、iOS/Android 入口、macOS 开发预览（不发布）
 ├── platform/
 │   ├── ios/                 Swift 宿主、桥接头、Info.plist、启动图、图标、XcodeGen project.yml
 │   └── android/gradle/      Gradle 工程、清单、主题、图标、emoji 字体

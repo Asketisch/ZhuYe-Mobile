@@ -1,4 +1,4 @@
-//! 三平台共用的启动流程。
+//! iOS / Android 与 macOS 开发预览共用的启动流程（发布平台只有 iOS / Android）。
 //!
 //! 各平台入口先建立 `Application` 并注册图标资源，再把 `&mut App` 交给这里：
 //! 初始化 GPUI Kit、切到深色主题、装上 HTTP 客户端（仅用于 markdown 里的远程图片）、

@@ -4,6 +4,8 @@ A pure-Rust native mobile client for the **remote-connect (Tailscale) service** 
 It renders its UI directly with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui),
 [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) and [gpui-kit](https://github.com/longbridge/gpui-kit),
 targets **iOS and Android**, and matches the feature set of the desktop's embedded mobile PWA.
+**iOS and Android are the only release targets**; macOS is used for local development and testing only (preview
+window) — no macOS release.
 
 The phone is a **controller and display only**: no models and no agent run on it. Every session, file, Git and terminal
 operation goes to the desktop's `zhuye-remote-host` (the sidecar of the `remote-connect` plugin, listening on `:4732`).
@@ -55,7 +57,7 @@ This adds the iOS/Android rustup targets and installs `cargo-ndk`, `xcodegen`, T
 (cmdline-tools, `platform-tools`, `platforms;android-34`, `build-tools;34.0.0`, `ndk;27.3.13750724`, emulator and a
 system image). It is idempotent; pass `--with-android`, `--with-jdk` or `--with-xcodegen` to install a single piece.
 
-### Desktop preview (no simulator needed)
+### Desktop preview (no simulator needed; development only — no macOS release)
 
 Same UI code as mobile, in a phone-sized macOS window. `--mock` also starts the bundled mock sidecar on port 4733:
 

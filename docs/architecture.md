@@ -62,7 +62,7 @@
 |---|---|---|
 | Android | `platform/android.rs` 的 `android_main` | `android_logger` → `jni::install_panic_hook` → `jni::init_platform(&app)` → `Application::with_platform(shared.into_rc()).with_assets(...).run(open_main_window)`；`run` 阻塞整个生命周期 |
 | iOS | `platform/ios.rs` 的 `zhuye_ios_register_app` / `zhuye_ios_run` | 传给 `set_app_callback_with_assets`，由宿主 `platform/ios/App.swift` 调用 |
-| macOS | `bin/preview.rs` | `gpui_kit::application()` 开手机尺寸窗口（412×892），stderr 日志；支持验证种子环境变量 |
+| macOS | `bin/preview.rs` | 开发 / 测试专用（**非发布平台**）：`gpui_kit::application()` 开手机尺寸窗口（412×892），stderr 日志；支持验证种子环境变量 |
 
 ### 平台差异（`platform/mod.rs`）
 

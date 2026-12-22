@@ -8,13 +8,16 @@ ZhuYe-Mobile 是 [ZhuYe-Desktop](../ZhuYe-Desktop) 的 **remote-connect（Tailsc
 用 GPUI（`gpui` 0.3 + `gpui-mobile` 平台层 + `gpui-kit` 组件库）直接渲染原生界面，支持 **iOS 与 Android**，
 功能对齐桌面端内嵌的移动端 PWA（`remote-connect` 扩展的 `zhuye-remote-host` 在 `:4732` 上提供的 HTTP + WebSocket 服务）。
 
+**发布平台只有 iOS 与 Android。** macOS 仅作开发 / 测试载体（`bin/preview.rs` 手机尺寸预览窗口 + `cargo test`），
+不打包、不发布 macOS 版本；`platform/` 下不允许出现新的发布目标。
+
 **手机只做控制与展示**：不跑模型、不跑 agent、不做任何推理；所有会话、文件、终端操作都发往桌面端的
 `zhuye-remote-host`，由桌面端执行。
 
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 核心逻辑（零 GUI） | `crates/zhuye-mobile-core/` | 配对链接解析、设备清单存储 `peers.json`、tokio 运行时、`PeerClient` HTTP 封装、WS 会话流/终端流、`Submission` 构造、事件归约（`WireEvent`/快照 → 聊天模型）、与桌面端一致的线格式 DTO 镜像；附 `examples/mock_sidecar` 模拟服务端 |
-| 应用层（GPUI） | `crates/zhuye-mobile-app/` | `app.rs` 三平台共用启动流程；`platform/` 三平台入口与差异（数据目录、安全区、键盘、剪贴板、深链、系统栏）；`state/` 设备清单与导航；`ui/` 全部屏幕（设备、会话、工作区、终端）；`bin/preview.rs` macOS 预览 |
+| 应用层（GPUI） | `crates/zhuye-mobile-app/` | `app.rs` 共用启动流程；`platform/` 平台入口与差异（数据目录、安全区、键盘、剪贴板、深链、系统栏）；`state/` 设备清单与导航；`ui/` 全部屏幕（设备、会话、工作区、终端）；`bin/preview.rs` macOS 开发预览（不发布） |
 | iOS 宿主 | `platform/ios/` | UIKit 托管 gpui-mobile 嵌入式视图的 Swift 宿主（`App.swift`）、`Embedding.h`/`gpui_ios.h`、`Info.plist`、`LaunchScreen.storyboard`、图标、XcodeGen `project.yml` |
 | Android 宿主 | `platform/android/gradle/` | Gradle 工程（AGP 9.1.0 + Gradle 9.9.2）：`dev.gpui.mobile.GpuiActivity` 托管 NativeActivity，Google 站 Java 胶水源码直接引用 gpui-mobile 源码目录；清单、主题、图标、`NotoColorEmoji.ttf` |
 | 脚本与 CI | `scripts/` · `.github/workflows/ci.yml` | `bootstrap-env.sh` 环境准备、`build-ios.sh`、`build-android.sh`、`run-macos.sh`、`check.sh` |
