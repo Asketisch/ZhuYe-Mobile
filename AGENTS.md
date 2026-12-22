@@ -19,8 +19,8 @@ ZhuYe-Mobile 是 [ZhuYe-Desktop](../ZhuYe-Desktop) 的 **remote-connect（Tailsc
 | 核心逻辑（零 GUI） | `crates/zhuye-mobile-core/` | 配对链接解析、设备清单存储 `peers.json`、tokio 运行时、`PeerClient` HTTP 封装、WS 会话流/终端流、`Submission` 构造、事件归约（`WireEvent`/快照 → 聊天模型）、与桌面端一致的线格式 DTO 镜像；附 `examples/mock_sidecar` 模拟服务端 |
 | 应用层（GPUI） | `crates/zhuye-mobile-app/` | `app.rs` 共用启动流程；`platform/` 平台入口与差异（数据目录、安全区、键盘、剪贴板、深链、系统栏）；`state/` 设备清单与导航；`ui/` 全部屏幕（设备、会话、工作区、终端）；`bin/preview.rs` macOS 开发预览（不发布） |
 | iOS 宿主 | `platform/ios/` | UIKit 托管 gpui-mobile 嵌入式视图的 Swift 宿主（`App.swift`）、`Embedding.h`/`gpui_ios.h`、`Info.plist`、`LaunchScreen.storyboard`、图标、XcodeGen `project.yml` |
-| Android 宿主 | `platform/android/gradle/` | Gradle 工程（AGP 9.1.0 + Gradle 9.9.2）：`dev.gpui.mobile.GpuiActivity` 托管 NativeActivity，Google 站 Java 胶水源码直接引用 gpui-mobile 源码目录；清单、主题、图标、`NotoColorEmoji.ttf` |
-| 脚本与 CI | `scripts/` · `.github/workflows/ci.yml` | `bootstrap-env.sh` 环境准备、`build-ios.sh`、`build-android.sh`、`run-macos.sh`、`check.sh` |
+| Android 宿主 | `platform/android/gradle/` | Gradle 工程（AGP 9.1.0 + Gradle 9.9.2）：`dev.gpui.mobile.GpuiActivity` 托管 NativeActivity，gpui-mobile Java 胶水源码直接引用 gpui-mobile 源码目录；清单、主题、图标、`NotoColorEmoji.ttf` |
+| 脚本与 CI | `scripts/` · `.github/workflows/{ci,release}.yml` | `env.sh` 共用工具、`bootstrap-env.sh` 环境准备、`build-ios.sh`、`build-android.sh`、`run-macos.sh`、`check.sh` |
 
 ## 红线（改任何代码前必读）
 
@@ -53,7 +53,7 @@ cargo run -p zhuye-mobile-core --example mock_sidecar -- --port 4733
 
 # 工具准备（无需 sudo，装到 ~/.zhuye-mobile-tools 与 ~/Library/Android/sdk）
 scripts/bootstrap-env.sh
-# 构建 Android APK 并安装启动（--emulator 走 x86_64；--no-run 只构建）
+# 构建 Android APK 并安装启动（--emulator 自动匹配模拟器 ABI；--no-run 只构建）
 scripts/build-android.sh --emulator --screenshot /tmp/android.png
 # 构建 iOS（模拟器无需签名；真机需 Xcode 团队，或 DEVELOPMENT_TEAM=XXXXXXXXXX）
 scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
@@ -88,8 +88,8 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 - `/v1/git/*` 全部是 **POST + JSON body**；`/v1/git/status` 的 `status` 字段是裁剪后的 porcelain 代码
   （`M`/`MM`/`??`/`A`/`D`…）；`/v1/fs/list` 默认深度 4 扁平返回，PWA 传 `max_depth: 1`（本端一致）；
   `/v1/search` 默认上限 200、PWA 请求 40 条（本端请求 200，页面最多显示 200）。
-- PWA 对齐的行为细节：审批按钮「批准一次 / 本会话允许 / 拒绝」（拒绝原因默认「用户在移动端拒绝」）；选择题每题一个
-  「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；审批拒绝原因可填，留空用「用户在移动端拒绝」；request id 放在 op 内部；
+- PWA 对齐的行为细节：审批按钮「批准一次 / 本会话允许 / 拒绝」（拒绝原因可填，留空默认「用户在移动端拒绝」）；选择题每题一个
+  「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；request id 放在 op 内部；
   终端快捷栏 Ctrl+C `\x03`、Ctrl+D `\x04`、Esc `\x1b`、Tab `\t`、↑ `\x1b[A`、↓ `\x1b[B`、←/→（备用屏下方向键滚动）。
   在 PWA 基础上补了 ←/→、复制（`Vt::visible_text` 取可见区文本写入剪贴板，本地操作不发桌面端）与清屏；快捷键行
   用 `flex_wrap` 换行，窄屏不横向溢出。聊天里助手回复、思考过程、工具参数/输出都有复制按钮。

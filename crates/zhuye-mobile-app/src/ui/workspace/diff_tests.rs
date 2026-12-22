@@ -103,3 +103,49 @@ fn git_header_path_takes_b_side() {
     );
     assert_eq!(sections[0].path, "src/b/x.rs");
 }
+
+#[test]
+fn hunk_keeps_plus_plus_and_minus_minus_lines_and_notes() {
+    let raw = concat!(
+        "diff --git a/q.sql b/q.sql\n",
+        "--- a/q.sql\n",
+        "+++ b/q.sql\n",
+        "@@ -1,2 +1,2 @@\n",
+        "--- old comment\n",
+        "+++ new comment\n",
+        "\\ No newline at end of file\n",
+        "diff --git a/img.png b/img.png\n",
+        "Binary files a/img.png and b/img.png differ\n",
+    );
+    let sections = parse_unified_diff(raw);
+    let sql = section_for(&sections, "q.sql").unwrap();
+    assert_eq!(sql.lines[4].kind, DiffLineKind::Remove);
+    assert_eq!(sql.lines[4].text, "-- old comment");
+    assert_eq!(sql.lines[5].kind, DiffLineKind::Add);
+    assert_eq!(sql.lines[5].text, "++ new comment");
+    assert_eq!(sql.lines[6].kind, DiffLineKind::Note);
+
+    let img = section_for(&sections, "img.png").unwrap();
+    assert_eq!(img.lines[1].kind, DiffLineKind::Note);
+}
+
+#[test]
+fn parses_c_quoted_utf8_and_space_b_paths() {
+    let raw = concat!(
+        "diff --git \"a/\\344\\270\\255\\346\\226\\207.rs\" \"b/\\344\\270\\255\\346\\226\\207.rs\"\n",
+        "--- \"a/\\344\\270\\255\\346\\226\\207.rs\"\n",
+        "+++ \"b/\\344\\270\\255\\346\\226\\207.rs\"\n",
+        "@@ -1 +1 @@\n",
+        "-a\n",
+        "+b\n",
+        "diff --git a/src/a b/c.rs b/src/a b/c.rs\n",
+        "--- a/src/a b/c.rs\n",
+        "+++ b/src/a b/c.rs\n",
+        "@@ -1 +1 @@\n",
+        "-1\n",
+        "+2\n",
+    );
+    let sections = parse_unified_diff(raw);
+    assert_eq!(sections[0].path, "中文.rs");
+    assert_eq!(sections[1].path, "src/a b/c.rs");
+}

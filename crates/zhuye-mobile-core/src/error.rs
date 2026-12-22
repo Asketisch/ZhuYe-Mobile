@@ -56,8 +56,24 @@ impl MobileError {
             403 if server.contains("self user_id unavailable") => {
                 "桌面端无法确认 Tailscale 身份：请确认桌面端 Tailscale 已登录，或在桌面端改用「仅 Token」信任模式".to_string()
             }
-            403 if server.contains("workspace sharing is disabled") => {
+            403 if server.contains("workspace sharing") => {
                 "桌面端已关闭工作区共享".to_string()
+            }
+            403 if server.contains("remote write operations are disabled") => {
+                "桌面端已关闭远程写入权限".to_string()
+            }
+            403 if server.contains("remote PTY disabled") => {
+                "桌面端未开启远程终端（需同时启用工作区共享与远程写入）".to_string()
+            }
+            403 if server.contains("remote PTY write disabled") => {
+                "桌面端已关闭远程终端写入权限".to_string()
+            }
+            403 if server.contains("whois timed out")
+                || server.contains("no tailscale binary candidate")
+                || server.contains("tailscale whois failed")
+                || (server.contains("spawn") && server.contains("whois")) =>
+            {
+                "桌面端 Tailscale 身份校验失败，请确认桌面端 Tailscale 运行正常".to_string()
             }
             403 if server.contains("cross-origin") => {
                 "请求被桌面端的同源校验拦截".to_string()
@@ -65,10 +81,20 @@ impl MobileError {
             404 if server.contains("mobile web") => {
                 "桌面端未开启「移动端 Web 控制端点」，请在远程连接页打开后重试".to_string()
             }
-            404 => format!("桌面端不支持该接口（HTTP 404），请升级桌面端的 remote-connect 扩展：{server}"),
-            400 | 405 | 413 | 426 => format!("请求被桌面端拒绝（HTTP {status}）：{server}"),
-            s if s >= 500 => format!("桌面端内部错误（HTTP {status}）：{server}"),
-            s => format!("桌面端返回 HTTP {s}：{server}"),
+            404 if server.contains("workspace not found") => "桌面端找不到该工作区".to_string(),
+            404 => format!(
+                "桌面端不支持该接口（HTTP 404），请升级桌面端的 remote-connect 扩展{}",
+                translated_suffix(&server)
+            ),
+            400 | 405 | 413 | 426 => format!(
+                "请求被桌面端拒绝（HTTP {status}）{}",
+                translated_suffix(&server)
+            ),
+            s if s >= 500 => format!(
+                "桌面端内部错误（HTTP {status}）{}",
+                translated_suffix(&server)
+            ),
+            s => format!("桌面端返回 HTTP {s}{}", translated_suffix(&server)),
         };
         Self::Http { status, message }
     }
@@ -112,6 +138,59 @@ impl From<std::io::Error> for MobileError {
 /// 把 JSON 文本解析为 `T`；空响应体解析为 `T::default` 不可行时返回解码错误。
 pub fn decode_json<T: DeserializeOwned>(text: &str) -> Result<T, MobileError> {
     serde_json::from_str(text).map_err(MobileError::from)
+}
+
+/// 把桌面端 WS / 拒绝帧里的常见英文错误映射为中文提示；未匹配时记日志并返回中文兜底。
+pub fn translate_server_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "桌面端拒绝了请求".to_string();
+    }
+    if trimmed.contains("workspace sharing") {
+        return "桌面端已关闭工作区共享".to_string();
+    }
+    if trimmed.contains("remote PTY disabled") {
+        return "桌面端未开启远程终端（需同时启用工作区共享与远程写入）".to_string();
+    }
+    if trimmed.contains("remote PTY write disabled") {
+        return "桌面端已关闭远程终端写入权限".to_string();
+    }
+    if trimmed.contains("remote write operations are disabled") {
+        return "桌面端已关闭远程写入权限".to_string();
+    }
+    if trimmed.contains("workspace query param required") {
+        return "缺少工作区参数".to_string();
+    }
+    if trimmed.contains("invalid workspace path") {
+        return "工作区路径无效".to_string();
+    }
+    if trimmed.contains("workspace is not a directory") {
+        return "工作区路径不是目录".to_string();
+    }
+    if trimmed.contains("workspace not found") {
+        return "桌面端找不到该工作区".to_string();
+    }
+    if trimmed.contains("invalid session id") {
+        return "会话 ID 无效".to_string();
+    }
+    // 已经包含中文的消息直接透传。
+    if trimmed
+        .chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    {
+        return trimmed.chars().take(200).collect();
+    }
+    log::warn!("未映射的桌面端英文错误：{trimmed}");
+    trimmed.chars().take(200).collect()
+}
+
+fn translated_suffix(server: &str) -> String {
+    let s = server.trim();
+    if s.is_empty() {
+        String::new()
+    } else {
+        format!("：{}", translate_server_message(s))
+    }
 }
 
 /// 提取服务端 `{"error": "..."}` 文本；非 JSON 时退回截断后的原始正文。

@@ -19,9 +19,8 @@
   - 设备页、会话页可手动刷新；
   - 快照回放 + 实时事件流式渲染：用户/助手消息、思考、工具调用与结果（可折叠）、错误、系统提示；
   - 运行状态与权限模式显示、只读横幅；操作：发送、引导（steer）、中断、压缩、重命名、切换权限模式；
-  - 待处理交互：工具审批 / Hook 审批（批准一次 / 本会话允许 / 拒绝，拒绝原因默认「用户在移动端拒绝」）、
+  - 待处理交互：工具审批 / Hook 审批（批准一次 / 本会话允许 / 拒绝，拒绝原因可填，留空默认「用户在移动端拒绝」）、
     计划审批、选择题（单选/多选 + 每题自定义补充，可跳过）、自由文本提问、MCP 交互（整体同意/拒绝）；
-    拒绝审批时可填写原因，留空则用「用户在移动端拒绝」；
   - 断线自动重连（指数退避），重连后自动重拉快照对齐；回到前台自动刷新当前页数据；
   - 复制：助手回复（markdown 原文）、思考过程、工具参数与输出一键复制。
 - **工作区**：
@@ -64,7 +63,7 @@ scripts/bootstrap-env.sh
 ```
 
 它安装：iOS / Android 的 rustup 目标、`cargo-ndk`、`xcodegen`、Temurin JDK 17、Android SDK cmdline-tools 及
-`platform-tools` / `platforms;android-34` / `build-tools;34.0.0` / `ndk;27.3.13750724` / 模拟器与系统镜像。
+`platform-tools` / `platforms;android-34` / `build-tools;34.0.0` / `build-tools;36.0.0` / `ndk;27.3.13750724` / 模拟器与系统镜像。
 可重复执行，已就绪的会跳过；也可 `--with-android` / `--with-jdk` / `--with-xcodegen` 单独装。
 
 ### 1. 本机预览（不需要模拟器；仅供开发调试，不发布 macOS）
@@ -86,7 +85,7 @@ ZHUYE_MOBILE_OPEN=chat:11111111-1111-4111-8111-111111111111 scripts/run-macos.sh
 ### 2. Android
 
 ```bash
-scripts/build-android.sh --emulator --screenshot /tmp/android.png   # x86_64，装到模拟器并启动
+scripts/build-android.sh --emulator --screenshot /tmp/android.png   # 自动匹配模拟器 ABI（arm64-v8a / x86_64）并启动
 scripts/build-android.sh                                           # arm64-v8a，装到 USB 真机并启动
 scripts/build-android.sh --release --no-run                        # 只构建 Release APK
 ```
@@ -147,7 +146,7 @@ ZhuYe-Mobile/
 ├── scripts/                 bootstrap-env.sh / build-ios.sh / build-android.sh / run-macos.sh / check.sh / env.sh
 ├── docs/architecture.md     架构与实现说明
 ├── AGENTS.md                开发指南（改代码前必读）
-└── .github/workflows/ci.yml 持续集成
+└── .github/workflows/{ci,release}.yml  持续集成与发布预演
 ```
 
 ## 已知限制
@@ -156,7 +155,7 @@ ZhuYe-Mobile/
 - Token 存在应用私有目录的 `peers.json`（受系统沙箱保护），未进 Keychain / Keystore。
 - iOS 进入后台会被挂起、WebSocket 断开；回到前台自动重连并重拉快照。
 - 不做 AAB 与发布签名、生物锁、待审批推送通知；界面仅中文。
-- 真机 arm64 是主要目标；Android 模拟器（x86_64）用于调试，gpui-mobile 对其支持有限（已知 issue：Vulkan→GLES 回退、Activity 重建 panic，
+- 真机 arm64 是主要目标；Android 模拟器（arm64-v8a / x86_64）用于调试，gpui-mobile 对其支持有限（已知 issue：Vulkan→GLES 回退、Activity 重建 panic，
   清单已用 `configChanges` 规避重建）。
 
 ## 许可

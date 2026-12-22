@@ -82,7 +82,7 @@ pub struct FileSearchResult {
 #[serde(default)]
 pub struct GitStatusEntry {
     pub path: String,
-    /// 两字母的 `git status --porcelain` 状态码（如 `M `、`??`、`A `）。
+    /// 去掉空格后的 `git status --porcelain` 状态码（如 `M`、`MM`、`??`、`A`）。
     pub status: String,
     pub staged: bool,
     pub old_path: Option<String>,
@@ -181,7 +181,7 @@ mod tests {
     fn git_status_parses_upstream_shape() {
         let s: GitStatus = serde_json::from_value(json!({
             "branch": "main", "upstream": "origin/main", "ahead": 1, "behind": 0,
-            "entries": [{"path": "a.rs", "status": "M ", "staged": false, "old_path": null,
+            "entries": [{"path": "a.rs", "status": "M", "staged": false, "old_path": null,
                          "added": 3, "removed": 1}],
             "raw": " M a.rs", "is_repo": true
         }))

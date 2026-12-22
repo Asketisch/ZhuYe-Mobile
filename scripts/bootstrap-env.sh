@@ -11,19 +11,19 @@
 #   - xcodegen（GitHub Release 解压到 ~/.zhuye-mobile-tools，软链到 ~/.zhuye-mobile-tools/bin）
 #   - Temurin JDK 17（Adoptium 官方包，解压到 ~/.zhuye-mobile-tools/jdk17-home）
 #   - Android SDK（cmdline-tools 到 ~/Library/Android/sdk，再装 platform-tools / android-34 /
-#     build-tools 34.0.0 / NDK 27.3.13750724 / 模拟器与 android-34 x86_64 系统镜像）
+#     build-tools 34.0.0 & 36.0.0 / NDK 27.3.13750724 / 模拟器与 android-34 系统镜像）
 #
 # Xcode 只能从 App Store 安装（装完后执行：sudo xcode-select -s /Applications/Xcode.app），本脚本只做检测。
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-WANT_ANDROID=true; WANT_JDK=true; WANT_XCODEGEN=true
+WANT_ANDROID=true; WANT_JDK=true; WANT_XCODEGEN=true; WANT_RUST=true
 while [ $# -gt 0 ]; do
     case "$1" in
-        --with-android)  WANT_ANDROID=true; WANT_JDK=false; WANT_XCODEGEN=false ;;
-        --with-jdk)      WANT_JDK=true; WANT_ANDROID=false; WANT_XCODEGEN=false ;;
-        --with-xcodegen) WANT_XCODEGEN=true; WANT_ANDROID=false; WANT_JDK=false ;;
+        --with-android)  WANT_ANDROID=true; WANT_JDK=false; WANT_XCODEGEN=false; WANT_RUST=false ;;
+        --with-jdk)      WANT_JDK=true; WANT_ANDROID=false; WANT_XCODEGEN=false; WANT_RUST=false ;;
+        --with-xcodegen) WANT_XCODEGEN=true; WANT_ANDROID=false; WANT_JDK=false; WANT_RUST=false ;;
         -h|--help)       sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)               die "未知选项：$1（--help 查看用法）" ;;
     esac
@@ -39,6 +39,7 @@ CMDLINE_TOOLS_URL="https://dl.google.com/android/repository/commandlinetools-mac
 XCODEGEN_ZIP_URL="https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip"
 
 setup_rust_targets() {
+    $WANT_RUST || return 0
     step "Rust 目标"
     require_cmd rustup "安装 Rust 工具链（https://rustup.rs）"
     local target
@@ -53,6 +54,7 @@ setup_rust_targets() {
 }
 
 setup_cargo_ndk() {
+    $WANT_RUST || return 0
     step "cargo-ndk"
     if command -v cargo-ndk >/dev/null 2>&1; then
         info "已有 cargo-ndk：$(cargo ndk --version)"
@@ -139,10 +141,10 @@ setup_android_sdk() {
 
     local image_abi="x86_64"
     [ "$(uname -m)" = arm64 ] && image_abi="arm64-v8a"
-    info "接受许可并安装 SDK 组件（platform-tools、android-34、build-tools 34.0.0、NDK ${NDK_VERSION}、模拟器）…"
+    info "接受许可并安装 SDK 组件（platform-tools、android-34、build-tools 34.0.0/36.0.0、NDK ${NDK_VERSION}、模拟器）…"
     yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null 2>&1 || true
     "$sdkmanager" --sdk_root="$sdk" \
-        "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
+        "platform-tools" "platforms;android-34" "build-tools;34.0.0" "build-tools;36.0.0" \
         "ndk;$NDK_VERSION" "emulator" "system-images;android-34;google_apis;$image_abi" | tail -1
     info "Android SDK 就绪：$sdk"
 }

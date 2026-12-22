@@ -51,15 +51,15 @@ fn colors_resolve_through_overrides_theme_and_palette() {
     let colors = Colors::default();
     let p = palette();
     assert_eq!(
-        resolve(Color::Named(NamedColor::Foreground), &colors, &p),
+        resolve(Color::Named(NamedColor::Foreground), &colors, &p).0,
         p.fg
     );
     assert_eq!(
-        resolve(Color::Named(NamedColor::Background), &colors, &p),
+        resolve(Color::Named(NamedColor::Background), &colors, &p).0,
         p.bg
     );
     assert_eq!(
-        resolve(Color::Indexed(196), &colors, &p),
+        resolve(Color::Indexed(196), &colors, &p).0,
         gpui::Hsla::from(gpui::rgb(0xff0000))
     );
     assert_eq!(
@@ -67,14 +67,27 @@ fn colors_resolve_through_overrides_theme_and_palette() {
             Color::Spec(alacritty_terminal::vte::ansi::Rgb { r: 1, g: 2, b: 3 }),
             &colors,
             &p
-        ),
+        )
+        .0,
         gpui::Hsla::from(gpui::rgb(0x010203))
     );
     // 桌面端改过调色板时优先用它。
     let mut colors = Colors::default();
     colors[NamedColor::Foreground] = Some(alacritty_terminal::vte::ansi::Rgb { r: 9, g: 9, b: 9 });
     assert_eq!(
-        resolve(Color::Named(NamedColor::Foreground), &colors, &p),
+        resolve(Color::Named(NamedColor::Foreground), &colors, &p).0,
         gpui::Hsla::from(gpui::rgb(0x090909))
     );
+}
+
+#[test]
+fn dim_named_colors_map_to_dimmed_base_palette() {
+    let colors = Colors::default();
+    let p = palette();
+    let (dim_red, dimmed) = resolve(Color::Named(NamedColor::DimRed), &colors, &p);
+    assert!(dimmed);
+    assert_eq!(dim_red, gpui::Hsla::from(ansi_rgb(1)).opacity(0.66));
+    let (dim_black, dimmed_black) = resolve(Color::Named(NamedColor::DimBlack), &colors, &p);
+    assert!(dimmed_black);
+    assert_eq!(dim_black, gpui::Hsla::from(ansi_rgb(0)).opacity(0.66));
 }

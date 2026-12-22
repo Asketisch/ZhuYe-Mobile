@@ -10,6 +10,8 @@ use zhuye_mobile_core::{
 
 /// 轻提示停留时长。
 const TOAST_DURATION: Duration = Duration::from_millis(3200);
+/// 同时展示的轻提示上限，避免连续报错堆满屏幕。
+const MAX_TOASTS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {
@@ -139,6 +141,10 @@ impl AppState {
             level,
             message: message.into(),
         });
+        if self.toasts.len() > MAX_TOASTS {
+            let overflow = self.toasts.len() - MAX_TOASTS;
+            self.toasts.drain(0..overflow);
+        }
         cx.notify();
         // 到点自动消失；壳在 AppState 变化时会重绘。
         cx.spawn(async move |this, cx| {

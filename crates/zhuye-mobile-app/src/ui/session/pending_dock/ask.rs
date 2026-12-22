@@ -1,7 +1,11 @@
-//! 自由文本询问（`ask_user`）：一个输入框 + 发送 / 取消；空文本发送等同取消（与 PWA 一致）。
+//! 自由文本询问（`ask_user`）：一个输入框 + 发送 / 取消；空文本时禁用「发送」，取消走独立按钮。
 
 use gpui::{AnyElement, Context, Window, div, prelude::*};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+};
 use zhuye_mobile_core::{
     ops,
     reducer::{PendingCard, PendingKind},
@@ -32,7 +36,8 @@ impl ChatView {
         for (id, secret, placeholder) in wanted {
             ensure_input(
                 &mut self.ask_inputs,
-                &mut self.subscriptions,
+                &mut self.input_subs,
+                &id,
                 &id,
                 window,
                 cx,
@@ -57,19 +62,33 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let mut body = vec![div().text_sm().child(prompt.to_owned()).into_any_element()];
+        let empty = self
+            .ask_inputs
+            .get(request_id)
+            .is_none_or(|input| input.read(cx).value().trim().is_empty());
         if let Some(input) = self.ask_inputs.get(request_id) {
-            body.push(Input::new(input).into_any_element());
+            body.push(Input::new(input).disabled(!can_act).into_any_element());
         }
         let mut actions = Vec::new();
         if can_act {
-            actions.push(self.action_with(
-                "ask-send",
-                "发送",
-                BtnStyle::Primary,
-                request_id,
-                Self::submit_ask,
-                cx,
-            ));
+            let send_id = request_id.to_owned();
+            actions.push(
+                div()
+                    .flex_1()
+                    .min_w(gpui::px(96.))
+                    .child(
+                        Button::new(crate::ui::keyed("ask-send", request_id.to_owned()))
+                            .primary()
+                            .small()
+                            .w_full()
+                            .label("发送")
+                            .disabled(empty)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.submit_ask(&send_id, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
             actions.push(self.action_with(
                 "ask-cancel",
                 "取消",
@@ -83,12 +102,15 @@ impl ChatView {
     }
 
     fn submit_ask(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        if !self.writable || self.responded.contains(request_id) {
+            return;
+        }
         let text = self
             .ask_inputs
             .get(request_id)
-            .map(|input| input.read(cx).value().trim().to_owned())
+            .map(|input| input.read(cx).value().to_owned())
             .unwrap_or_default();
-        if text.is_empty() {
+        if text.trim().is_empty() {
             return;
         }
         self.respond(

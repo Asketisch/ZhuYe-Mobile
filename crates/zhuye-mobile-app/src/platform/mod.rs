@@ -2,18 +2,20 @@
 //!
 //! 桌面预览下这些能力要么是空操作，要么落到文件系统 / 系统命令，保证同一份界面代码能在 macOS 上迭代。
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
 use gpui::Hsla;
 use gpui::{App, WindowBounds, WindowOptions, point, px, size};
 #[cfg(target_os = "android")]
 use gpui_kit::component::ActiveTheme;
+use zhuye_mobile_core::RuntimeHandle;
 
 #[cfg(target_os = "android")]
 pub mod android;
+mod http_client;
 #[cfg(target_os = "ios")]
 pub mod ios;
 
@@ -52,7 +54,10 @@ pub fn data_dir() -> PathBuf {
     {
         gpui_mobile::packages::path_provider::support_directory()
             .map(|dir| dir.join("zhuye-mobile"))
-            .unwrap_or_else(|_| std::env::temp_dir().join("zhuye-mobile"))
+            .unwrap_or_else(|e| {
+                log::error!("获取应用数据目录失败，临时回退到临时目录：{e}");
+                std::env::temp_dir().join("zhuye-mobile")
+            })
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
@@ -131,7 +136,11 @@ pub fn move_task_to_back() {
                 &[jni::JValue::Bool(true)],
             )
             .and_then(|v| v.z())
-            .map(|_| ())
+            .map(|ok| {
+                if !ok {
+                    log::debug!("moveTaskToBack 返回 false");
+                }
+            })
             .map_err(|e| {
                 env.exception_clear();
                 format!("moveTaskToBack 调用失败：{e}")
@@ -164,26 +173,20 @@ pub fn apply_system_chrome(cx: &App) {
     }
 }
 
-/// 给 GPUI 的图片加载装上 reqwest 客户端：使用内置的 Mozilla 根证书（iOS 上系统根证书在 rustls 下不可用），
-/// 与数据通道一样不关闭证书校验、不走系统代理。
-pub fn install_http_client(cx: &mut App) {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(10))
-        .build();
-    match client {
-        Ok(client) => {
-            cx.set_http_client(Arc::new(reqwest_client::ReqwestClient::from(client)));
-        }
-        Err(e) => log::error!("HTTP 客户端初始化失败：{e}"),
-    }
+/// 给 GPUI 的图片加载装上仅使用内置 Mozilla 根证书的 reqwest 客户端，
+/// 与核心数据通道共用同一个 tokio 运行时，不关闭证书校验、不走系统代理。
+pub fn install_http_client(runtime: RuntimeHandle, cx: &mut App) {
+    http_client::install(runtime, cx);
 }
 
 /// 写入系统剪贴板。
 pub fn clipboard_write(text: &str) -> Result<(), String> {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
-        gpui_mobile::packages::clipboard::set_text(text)
+        gpui_mobile::packages::clipboard::set_text(text).map_err(|e| {
+            log::warn!("写入剪贴板失败：{e}");
+            "写入剪贴板失败".to_string()
+        })
     }
     #[cfg(target_os = "macos")]
     {
@@ -192,13 +195,18 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("启动 pbcopy 失败：{e}"))?;
-        child
+        let mut stdin = child
             .stdin
             .take()
-            .expect("pbcopy 有 stdin")
+            .ok_or_else(|| "无法打开 pbcopy 标准输入".to_string())?;
+        stdin
             .write_all(text.as_bytes())
             .map_err(|e| format!("写入剪贴板失败：{e}"))?;
-        child.wait().map_err(|e| format!("pbcopy 退出异常：{e}"))?;
+        drop(stdin);
+        let status = child.wait().map_err(|e| format!("pbcopy 退出异常：{e}"))?;
+        if !status.success() {
+            return Err("写入剪贴板失败".into());
+        }
         Ok(())
     }
     #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
@@ -229,24 +237,25 @@ pub fn clipboard_read() -> Option<String> {
     }
 }
 
-/// 深链收件箱：平台回调可能来自任意线程，只能把 URL 放进这里，由界面线程定时取走
+/// 深链收件箱：平台回调可能来自任意线程，只能把 URL 放进队列，由界面线程定时取走
 /// （GPUI 的 `AsyncApp` 基于 `Rc`，不能跨线程传递）。
-static PENDING_LINK: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_LINKS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// 登记深链处理，并返回启动时携带的那条深链（如 `zhuye://add?url=…`）。
 pub fn init_deep_links() -> Option<String> {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
-        let initial = gpui_mobile::packages::deeplink::get_initial_link()
-            .inspect_err(|e| log::warn!("读取启动深链失败：{e}"))
-            .ok()
-            .flatten();
+        // 先注册回调再读取启动深链，避免两者窗口期内的深链丢失。
         gpui_mobile::packages::deeplink::set_deep_link_handler(|url| {
-            if let Ok(mut slot) = PENDING_LINK.lock() {
-                *slot = Some(url.to_owned());
+            let mut queue = PENDING_LINKS.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.len() < 16 {
+                queue.push_back(url.to_owned());
             }
         });
-        initial
+        gpui_mobile::packages::deeplink::get_initial_link()
+            .inspect_err(|e| log::warn!("读取启动深链失败：{e}"))
+            .ok()
+            .flatten()
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
@@ -254,9 +263,12 @@ pub fn init_deep_links() -> Option<String> {
     }
 }
 
-/// 取走尚未处理的深链。
+/// 取走最早一条尚未处理的深链。
 pub fn take_pending_link() -> Option<String> {
-    PENDING_LINK.lock().ok().and_then(|mut slot| slot.take())
+    PENDING_LINKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop_front()
 }
 
 /// 把 `Hsla` 转成 Android 系统栏用的 ARGB 整数。
@@ -267,17 +279,22 @@ fn argb(color: Hsla) -> u32 {
     (channel(rgba.a) << 24) | (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
 
-/// 解析 `zhuye://add?url=<已编码的配对链接>`；其他形式返回 `None`。
+/// 解析 `zhuye://add?url=<已编码的配对链接>`；空值、超长或非法形态返回 `None`。
 pub fn parse_deep_link(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url.trim()).ok()?;
+    let trimmed = url.trim();
+    if trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
     if parsed.scheme() != "zhuye" {
         return None;
     }
     match parsed.host_str() {
         Some("add") => parsed
             .query_pairs()
-            .find(|(key, _)| key == "url")
-            .map(|(_, value)| value.into_owned()),
+            .filter(|(key, _)| key == "url")
+            .map(|(_, value)| value.trim().to_owned())
+            .find(|v| !v.is_empty() && v.len() <= 2048 && !v.chars().any(char::is_control)),
         _ => None,
     }
 }
@@ -289,6 +306,7 @@ pub fn parse_deep_link(url: &str) -> Option<String> {
 /// - `ZHUYE_MOBILE_SEND`：打开会话后自动发送的消息文本（验证流式回合）。
 /// - `ZHUYE_MOBILE_SEARCH`：打开搜索页后自动执行的关键词。
 /// - `ZHUYE_MOBILE_WORKSPACE`：工作区路径，默认 `/mock/project`（配合 `mock_sidecar` 示例）。
+#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seed {
     pub peer: Option<String>,
@@ -298,6 +316,7 @@ pub struct Seed {
     pub workspace: String,
 }
 
+#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
 pub fn seed() -> Option<Seed> {
     if IS_MOBILE {
         return None;
@@ -314,6 +333,7 @@ pub fn seed() -> Option<Seed> {
 }
 
 /// 把 `ZHUYE_MOBILE_OPEN` 的取值翻译成路由；没有设备或取值无法识别时返回 `None`。
+#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
 pub fn seed_route(seed: &Seed, peer_id: &str) -> Option<crate::state::Route> {
     use crate::state::{ChatTarget, Route};
     if peer_id.is_empty() {
@@ -328,11 +348,11 @@ pub fn seed_route(seed: &Seed, peer_id: &str) -> Option<crate::state::Route> {
     let workspace = seed.workspace.clone();
     Some(match screen {
         "peer" => Route::PeerDetail { peer_id },
-        "chat" => Route::Chat {
+        "chat" if !arg.trim().is_empty() => Route::Chat {
             peer_id,
             chat: ChatTarget::History {
                 workspace: Some(workspace),
-                session_id: arg.to_owned(),
+                session_id: arg.trim().to_owned(),
                 title: None,
             },
         },
@@ -341,10 +361,10 @@ pub fn seed_route(seed: &Seed, peer_id: &str) -> Option<crate::state::Route> {
             workspace,
             path: (!arg.is_empty()).then(|| arg.to_owned()),
         },
-        "file" => Route::File {
+        "file" if !arg.trim().is_empty() => Route::File {
             peer_id,
             workspace,
-            path: arg.to_owned(),
+            path: arg.trim().to_owned(),
         },
         "search" => Route::Search { peer_id, workspace },
         "git" => Route::Git { peer_id, workspace },

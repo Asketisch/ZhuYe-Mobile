@@ -5,13 +5,15 @@
 //! 原生端粘贴同一条链接即可完成配对；也接受裸地址手动输入。
 //! 归一规则与上游 `p2p/probe.rs#normalize_manual_base_url` 保持一致。
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::{DEFAULT_DAEMON_PORT, MobileError};
 
 /// 一台已保存的桌面设备。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerConfig {
     pub id: String,
     /// 用户可见名称；缺省为主机名，可由用户改名。
@@ -25,13 +27,41 @@ pub struct PeerConfig {
     pub created_at_ms: u64,
 }
 
+impl fmt::Debug for PeerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerConfig")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("base_url", &self.base_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("created_at_ms", &self.created_at_ms)
+            .finish()
+    }
+}
+
 /// 解析配对输入得到的待保存设备。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingDraft {
     pub base_url: String,
     pub auth_token: Option<String>,
     /// 建议显示名（主机名或 IP）。
     pub host_label: String,
+}
+
+impl fmt::Debug for PairingDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingDraft")
+            .field("base_url", &self.base_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("host_label", &self.host_label)
+            .finish()
+    }
 }
 
 /// 生成新的设备 id。
@@ -64,7 +94,7 @@ pub fn parse_pairing_input(raw: &str) -> Result<PairingDraft, MobileError> {
         return Err(MobileError::InvalidInput("地址包含非法控制字符".into()));
     }
 
-    let with_scheme = if trimmed.contains("://") {
+    let with_scheme = if has_scheme_prefix(trimmed) {
         trimmed.to_string()
     } else if let Ok(v6) = trimmed.parse::<std::net::Ipv6Addr>() {
         format!("http://[{v6}]:{DEFAULT_DAEMON_PORT}")
@@ -72,8 +102,12 @@ pub fn parse_pairing_input(raw: &str) -> Result<PairingDraft, MobileError> {
         format!("http://{trimmed}")
     };
 
-    let parsed = Url::parse(&with_scheme)
-        .map_err(|_| MobileError::InvalidInput(format!("无效的桌面端地址：{trimmed}")))?;
+    let parsed = Url::parse(&with_scheme).map_err(|_| {
+        MobileError::InvalidInput(format!(
+            "无效的桌面端地址：{}",
+            crate::ws::redact_query_token(trimmed)
+        ))
+    })?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
         return Err(MobileError::InvalidInput(format!(
@@ -108,11 +142,12 @@ pub fn parse_pairing_input(raw: &str) -> Result<PairingDraft, MobileError> {
         None => authority_host.to_string(),
     };
 
+    // 跳过空值，取第一个非空 token（与上游 auth.rs 一致）。
     let auth_token = parsed
         .query_pairs()
-        .find(|(k, _)| k == "token")
+        .filter(|(k, _)| k == "token")
         .map(|(_, v)| v.trim().to_string())
-        .filter(|t| !t.is_empty());
+        .find(|t| !t.is_empty());
 
     Ok(PairingDraft {
         base_url: format!("{scheme}://{authority}"),
@@ -121,7 +156,20 @@ pub fn parse_pairing_input(raw: &str) -> Result<PairingDraft, MobileError> {
     })
 }
 
-/// `scheme://` 之后、首个 `/ ? #` 之前的权限部分里是否出现了端口（IPv6 需越过 `]` 再找）。
+/// 判断开头是否为合法的 `scheme://` 前缀（避免裸地址 query 里含 `://` 时误判）。
+fn has_scheme_prefix(text: &str) -> bool {
+    let Some((scheme, _)) = text.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// `scheme://` 之后、首个 `/ ? #` 之前的权限部分里是否出现了非空端口（IPv6 需越过 `]` 再找）。
 fn has_explicit_port(with_scheme: &str) -> bool {
     let Some(rest) = with_scheme.split_once("://").map(|(_, r)| r) else {
         return false;
@@ -134,7 +182,23 @@ fn has_explicit_port(with_scheme: &str) -> bool {
         Some(idx) => &authority[idx + 1..],
         None => &authority[..],
     };
-    after_host.contains(':')
+    after_host
+        .split_once(':')
+        .is_some_and(|(_, port)| !port.is_empty())
+}
+
+/// 把 `http(s)://...` 转为 `ws(s)://...`（大小写不敏感）。
+pub(crate) fn to_ws_base_url(base_url: &str) -> Option<String> {
+    let rest = base_url.trim().trim_end_matches('/');
+    let lower = rest.get(..8).map(str::to_ascii_lowercase);
+    if lower.as_deref() == Some("https://") {
+        return Some(format!("wss://{}", &rest[8..]));
+    }
+    let lower_http = rest.get(..7).map(str::to_ascii_lowercase);
+    if lower_http.as_deref() == Some("http://") {
+        return Some(format!("ws://{}", &rest[7..]));
+    }
+    None
 }
 
 impl PeerConfig {
@@ -169,12 +233,7 @@ impl PeerConfig {
 
     /// WebSocket 基地址：`http` → `ws`，`https` → `wss`。
     pub fn ws_base_url(&self) -> Option<String> {
-        let rest = self.base_url.trim().trim_end_matches('/');
-        if let Some(r) = rest.strip_prefix("https://") {
-            Some(format!("wss://{r}"))
-        } else {
-            rest.strip_prefix("http://").map(|r| format!("ws://{r}"))
-        }
+        to_ws_base_url(&self.base_url)
     }
 
     /// 是否配置了非空口令。

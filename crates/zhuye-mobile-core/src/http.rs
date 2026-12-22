@@ -4,6 +4,7 @@
 //! `/status`（握手）、`/mobile/api/{bootstrap,live-sessions,sessions/*}`、`/v1/{workspaces,sessions,fs,search,git}`。
 //! 鉴权统一走 `Authorization: Bearer`；WebSocket 的 URL 由 [`PeerClient::ws_url`] 生成（令牌放在 query）。
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -12,7 +13,7 @@ use serde_json::Value;
 use zhuye_protocol::SessionInfo;
 
 use crate::error::MobileError;
-use crate::pairing::PeerConfig;
+use crate::pairing::{PeerConfig, to_ws_base_url};
 use crate::protocol::{
     BootstrapInfo, DirListing, FileContent, FileSearchResult, GitLogEntry, GitStatus,
     LiveSessionSummary, SessionSnapshot, SharedWorkspaceEntry, StatusInfo, text_from,
@@ -23,6 +24,7 @@ const FAST_TIMEOUT: Duration = Duration::from_secs(10);
 /// 写操作与较重查询超时，对齐上游 `p2p_ops_client`（25s / 连接 6s）。
 const OPS_TIMEOUT: Duration = Duration::from_secs(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// 「测试连接」的结果：握手状态、可选的桌面端身份与往返耗时。
 #[derive(Debug, Clone, PartialEq)]
@@ -34,20 +36,27 @@ pub struct ProbeReport {
 }
 
 /// 一台桌面端的 HTTP 客户端。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PeerClient {
     base_url: String,
     token: Option<String>,
-    fast: reqwest::Client,
-    ops: reqwest::Client,
+    http: reqwest::Client,
 }
 
-fn build_client(timeout: Duration) -> Result<reqwest::Client, MobileError> {
+impl fmt::Debug for PeerClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerClient")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+fn build_client() -> Result<reqwest::Client, MobileError> {
     reqwest::Client::builder()
         // 对端只会是用户配置的 Tailscale / 局域网地址，与上游一致不走系统 HTTP 代理。
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(timeout)
         .user_agent(concat!("zhuye-mobile/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(MobileError::from)
@@ -61,7 +70,11 @@ pub fn encode_query_val(raw: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
         }
     }
     out
@@ -80,14 +93,19 @@ impl PeerClient {
     }
 
     pub fn with_endpoint(base_url: &str, token: Option<&str>) -> Result<Self, MobileError> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        if to_ws_base_url(base_url).is_none() {
+            return Err(MobileError::InvalidInput(
+                "桌面端地址必须以 http:// 或 https:// 开头".into(),
+            ));
+        }
         Ok(Self {
-            base_url: base_url.trim().trim_end_matches('/').to_string(),
+            base_url: base_url.to_string(),
             token: token
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned),
-            fast: build_client(FAST_TIMEOUT)?,
-            ops: build_client(OPS_TIMEOUT)?,
+            http: build_client()?,
         })
     }
 
@@ -110,30 +128,59 @@ impl PeerClient {
         format!("{}{path}", self.base_url)
     }
 
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value, MobileError> {
+    async fn send_text(&self, req: reqwest::RequestBuilder) -> Result<String, MobileError> {
         let resp = self.auth(req).send().await?;
         let status = resp.status().as_u16();
         let text = resp.text().await?;
         if !(200..300).contains(&status) {
             return Err(MobileError::from_http(status, &text));
         }
+        Ok(text)
+    }
+
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value, MobileError> {
+        let text = self.send_text(req).await?;
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
         serde_json::from_str(&text).map_err(MobileError::from)
     }
 
-    async fn get(&self, path: &str) -> Result<Value, MobileError> {
-        self.send(self.fast.get(self.url(path))).await
+    async fn send_as<T: DeserializeOwned>(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<T, MobileError> {
+        let text = self.send_text(req).await?;
+        serde_json::from_str(&text).map_err(MobileError::from)
     }
 
     async fn post<B: Serialize>(&self, path: &str, body: &B) -> Result<Value, MobileError> {
-        self.send(self.ops.post(self.url(path)).json(body)).await
+        self.send(
+            self.http
+                .post(self.url(path))
+                .timeout(OPS_TIMEOUT)
+                .json(body),
+        )
+        .await
+    }
+
+    async fn post_as<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, MobileError> {
+        self.send_as(
+            self.http
+                .post(self.url(path))
+                .timeout(OPS_TIMEOUT)
+                .json(body),
+        )
+        .await
     }
 
     async fn get_as<T: DeserializeOwned>(&self, path: &str) -> Result<T, MobileError> {
-        let v = self.get(path).await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.send_as(self.http.get(self.url(path)).timeout(FAST_TIMEOUT))
+            .await
     }
 
     /// `GET /status`：握手。
@@ -141,19 +188,24 @@ impl PeerClient {
         self.get_as("/status").await
     }
 
-    /// 握手 + 身份（`/mobile/api/bootstrap` 不可用时降级为 `None`），并记录往返耗时。
+    /// 握手 + 身份（`/mobile/api/bootstrap` 返回 404 时降级为 `None`），并记录 `/status` 往返耗时。
     pub async fn probe(&self) -> Result<ProbeReport, MobileError> {
         let started = Instant::now();
         let status = self.status().await?;
+        let latency_ms = started.elapsed().as_millis() as u64;
         let bootstrap = if status.mobile_web_enabled {
-            self.bootstrap().await.ok()
+            match self.bootstrap().await {
+                Ok(info) => Some(info),
+                Err(MobileError::Http { status: 404, .. }) => None,
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
         Ok(ProbeReport {
             status,
             bootstrap,
-            latency_ms: started.elapsed().as_millis() as u64,
+            latency_ms,
         })
     }
 
@@ -212,24 +264,20 @@ impl PeerClient {
         path: Option<&str>,
         max_depth: Option<usize>,
     ) -> Result<DirListing, MobileError> {
-        let v = self
-            .post(
-                "/v1/fs/list",
-                &serde_json::json!({ "workspace": workspace, "path": path, "max_depth": max_depth }),
-            )
-            .await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.post_as(
+            "/v1/fs/list",
+            &serde_json::json!({ "workspace": workspace, "path": path, "max_depth": max_depth }),
+        )
+        .await
     }
 
     /// `POST /v1/fs/read {workspace, path}`。
     pub async fn fs_read(&self, workspace: &str, path: &str) -> Result<FileContent, MobileError> {
-        let v = self
-            .post(
-                "/v1/fs/read",
-                &serde_json::json!({ "workspace": workspace, "path": path }),
-            )
-            .await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.post_as(
+            "/v1/fs/read",
+            &serde_json::json!({ "workspace": workspace, "path": path }),
+        )
+        .await
     }
 
     /// `POST /v1/fs/write {workspace, path, content}`（需要 `allow_remote_write`）。
@@ -255,24 +303,20 @@ impl PeerClient {
         query: &str,
         max_results: Option<usize>,
     ) -> Result<FileSearchResult, MobileError> {
-        let v = self
-            .post(
-                "/v1/search",
-                &serde_json::json!({ "workspace": workspace, "query": query, "max_results": max_results }),
-            )
-            .await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.post_as(
+            "/v1/search",
+            &serde_json::json!({ "workspace": workspace, "query": query, "max_results": max_results }),
+        )
+        .await
     }
 
     /// `POST /v1/git/status {workspace}`。
     pub async fn git_status(&self, workspace: &str) -> Result<GitStatus, MobileError> {
-        let v = self
-            .post(
-                "/v1/git/status",
-                &serde_json::json!({ "workspace": workspace }),
-            )
-            .await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.post_as(
+            "/v1/git/status",
+            &serde_json::json!({ "workspace": workspace }),
+        )
+        .await
     }
 
     /// `POST /v1/git/working-diff {workspace}`。
@@ -292,13 +336,11 @@ impl PeerClient {
         workspace: &str,
         limit: Option<usize>,
     ) -> Result<Vec<GitLogEntry>, MobileError> {
-        let v = self
-            .post(
-                "/v1/git/log",
-                &serde_json::json!({ "workspace": workspace, "limit": limit }),
-            )
-            .await?;
-        serde_json::from_value(v).map_err(MobileError::from)
+        self.post_as(
+            "/v1/git/log",
+            &serde_json::json!({ "workspace": workspace, "limit": limit }),
+        )
+        .await
     }
 
     async fn git_paths(
@@ -341,15 +383,8 @@ impl PeerClient {
 
     /// 生成 WebSocket 地址：`http` → `ws`、`https` → `wss`，附带参数与（可选）令牌。
     pub fn ws_url(&self, path: &str, params: &[(&str, String)]) -> String {
-        let mut url = match self.base_url.strip_prefix("https://") {
-            Some(rest) => format!("wss://{rest}"),
-            None => format!(
-                "ws://{}",
-                self.base_url
-                    .strip_prefix("http://")
-                    .unwrap_or(&self.base_url)
-            ),
-        };
+        let mut url =
+            to_ws_base_url(&self.base_url).unwrap_or_else(|| format!("ws://{}", self.base_url));
         url.push_str(path);
         for (k, v) in params {
             append_param(&mut url, k, v);

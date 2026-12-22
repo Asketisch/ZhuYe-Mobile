@@ -103,3 +103,23 @@ fn peer_config_roundtrips_through_json() {
     let back: PeerConfig = serde_json::from_str(&json).unwrap();
     assert_eq!(back, peer);
 }
+
+#[test]
+fn handles_empty_token_and_empty_port_and_query_scheme() {
+    let d = parse_pairing_input("http://mac:4732/mobile?token=&token=real").unwrap();
+    assert_eq!(d.auth_token.as_deref(), Some("real"));
+
+    let d = parse_pairing_input("http://mac:/mobile").unwrap();
+    assert_eq!(d.base_url, "http://mac:4732");
+
+    let d = parse_pairing_input("100.1.2.3/mobile?next=http://example.com").unwrap();
+    assert_eq!(d.base_url, "http://100.1.2.3:4732");
+}
+
+#[test]
+fn debug_redacts_tokens() {
+    let d = parse_pairing_input("http://mac:4732/mobile?token=supersecret").unwrap();
+    let peer = PeerConfig::from_draft(&d, None);
+    assert!(!format!("{d:?}").contains("supersecret"));
+    assert!(!format!("{peer:?}").contains("supersecret"));
+}

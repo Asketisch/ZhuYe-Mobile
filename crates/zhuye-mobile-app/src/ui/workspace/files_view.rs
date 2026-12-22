@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{AnyElement, Context, Entity, EventEmitter, Window, div, prelude::*};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use zhuye_mobile_core::protocol::{DirListing, FsEntry};
 
 use crate::state::{AppState, Nav, Route, spawn_io};
@@ -21,6 +21,7 @@ pub struct FilesView {
     path: Option<String>,
     listing: Option<DirListing>,
     loading: bool,
+    request_id: u64,
     error: Option<String>,
 }
 
@@ -40,6 +41,7 @@ impl FilesView {
             path,
             listing: None,
             loading: false,
+            request_id: 0,
             error: None,
         };
         this.load(cx);
@@ -50,11 +52,14 @@ impl FilesView {
         let client = match self.app.read(cx).client(&self.peer_id) {
             Ok(client) => Arc::new(client),
             Err(e) => {
+                self.loading = false;
                 self.error = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
+        self.request_id = self.request_id.wrapping_add(1);
+        let req_id = self.request_id;
         self.loading = true;
         self.error = None;
         let workspace = self.workspace.clone();
@@ -65,7 +70,10 @@ impl FilesView {
             &runtime,
             // 与 PWA 一致：每次只取当前目录的直接子条目（不传时上游会递归 4 层平铺返回）。
             async move { client.fs_list(&workspace, path.as_deref(), Some(1)).await },
-            |this, result, cx| {
+            move |this, result, cx| {
+                if this.request_id != req_id {
+                    return;
+                }
                 this.loading = false;
                 match result {
                     Ok(listing) => this.listing = Some(listing),
@@ -77,15 +85,25 @@ impl FilesView {
         cx.notify();
     }
 
-    /// 相对工作区根目录的显示路径。
+    /// 相对工作区根目录的显示路径（校验分隔符边界，兼容 `/` 与 `\`）。
     fn relative(&self) -> String {
-        match &self.path {
-            None => ".".into(),
-            Some(path) => path
-                .strip_prefix(&self.workspace)
-                .unwrap_or(path.as_str())
-                .trim_start_matches('/')
-                .to_owned(),
+        let Some(path) = &self.path else {
+            return ".".into();
+        };
+        let ws = self.workspace.trim_end_matches(['/', '\\']);
+        let rel = if path == ws {
+            ""
+        } else if let Some(rest) = path.strip_prefix(ws)
+            && rest.starts_with(['/', '\\'])
+        {
+            rest.trim_start_matches(['/', '\\'])
+        } else {
+            path.as_str()
+        };
+        if rel.is_empty() {
+            ".".into()
+        } else {
+            rel.to_owned()
         }
     }
 
@@ -94,7 +112,7 @@ impl FilesView {
         let dir = entry.is_dir();
         let name = entry
             .name
-            .rsplit('/')
+            .rsplit(['/', '\\'])
             .next()
             .unwrap_or(&entry.name)
             .to_owned();
@@ -144,7 +162,7 @@ impl FilesView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().truncate().child(name))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
                     .when(!dir, |d| {
                         d.child(
                             div()
@@ -196,6 +214,8 @@ impl Render for FilesView {
                         .small()
                         .icon(IconName::RefreshCw)
                         .accessibility_label("刷新")
+                        .disabled(self.loading)
+                        .loading(self.loading)
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 ),
         );
@@ -211,12 +231,16 @@ impl Render for FilesView {
         if listing.truncated {
             body = body.child(section_title("条目过多，只显示了前一部分", cx));
         }
-        if listing.entries.is_empty() {
-            body = body.child(empty_hint("空目录", cx));
-        }
         // 目录在前、文件在后，各自按名称排序，便于扫读。
         let mut entries = listing.direct_children();
-        entries.sort_by_key(|entry| (!entry.is_dir(), entry.name.clone()));
+        if entries.is_empty() {
+            body = body.child(empty_hint("空目录", cx));
+        }
+        entries.sort_by(|a, b| {
+            (!a.is_dir())
+                .cmp(&(!b.is_dir()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         let rows: Vec<AnyElement> = entries
             .iter()
             .map(|entry| self.entry_row(entry, cx))

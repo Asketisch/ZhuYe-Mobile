@@ -5,8 +5,9 @@
 //! `allow_remote_write` 时写操作会被丢弃或以 `error` 事件回执。未知（未来版本）事件用 `WireEvent`
 //! 容错解码，不会中断流。
 
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -14,14 +15,18 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use zhuye_protocol::{Event, EventMsg, Submission, WireEvent, WireEventMsg};
 
-use super::util::describe_ws_error;
-use crate::error::MobileError;
+use super::util::describe_ws_error_with_status;
+use crate::error::{MobileError, translate_server_message};
 use crate::http::PeerClient;
 use crate::runtime::RuntimeHandle;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 空闲时定期 ping，及时暴露移动网络 / 隧道切换造成的半开连接。
 const PING_INTERVAL: Duration = Duration::from_secs(25);
+/// 超过两倍 ping 周期仍未收到任何入站帧（含 Pong），判定连接已半开断开。
+const PONG_TIMEOUT: Duration = Duration::from_secs(50);
+/// 连接至少健康存活该时长，或收到有效非拒绝帧后，才重置重连退避计数。
+const HEALTHY_OPEN_DURATION: Duration = Duration::from_secs(3);
 /// 重连退避：800ms · 2ⁿ，上限 10s（与 PWA 一致）。
 const BACKOFF_BASE_MS: u64 = 800;
 const BACKOFF_MAX_MS: u64 = 10_000;
@@ -176,7 +181,7 @@ impl SessionStream {
 }
 
 enum Outcome {
-    Closed { reason: String, opened: bool },
+    Closed { reason: String, healthy: bool },
     Failed { code: String, message: String },
     Shutdown,
 }
@@ -188,18 +193,19 @@ async fn run_loop(
     ev: mpsc::UnboundedSender<StreamEvent>,
 ) {
     let mut retry: u32 = 0;
+    let mut pending: VecDeque<SessionCommand> = VecDeque::new();
     loop {
         // 每次重连都按当前目标拼 URL：新建会话在首连后会记住桌面端分配的 id。
         let url = client.ws_url("/v1/ws/session", &target.params());
-        match connect_once(&url, &mut target, &mut cmds, &ev).await {
+        match connect_once(&url, &mut target, &mut cmds, &mut pending, &ev).await {
             Outcome::Shutdown => break,
             Outcome::Failed { code, message } => {
                 log::warn!("会话流被桌面端拒绝（{code}）：{message}");
                 let _ = ev.send(StreamEvent::Failed { code, message });
                 break;
             }
-            Outcome::Closed { reason, opened } => {
-                if opened {
+            Outcome::Closed { reason, healthy } => {
+                if healthy {
                     retry = 0;
                 }
                 let delay = Duration::from_millis(
@@ -212,11 +218,14 @@ async fn run_loop(
                 if ev.send(StreamEvent::Closed { reason }).is_err() {
                     break;
                 }
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    cmd = cmds.recv() => {
-                        if cmd.is_none() {
-                            break;
+                // 退避期不丢弃用户提交，也不提前中断退避；先入队等重连成功后补发。
+                let deadline = tokio::time::Instant::now() + delay;
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        cmd = cmds.recv() => match cmd {
+                            Some(cmd) => pending.push_back(cmd),
+                            None => return,
                         }
                     }
                 }
@@ -225,10 +234,33 @@ async fn run_loop(
     }
 }
 
+async fn send_submission(
+    sink: &mut futures::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    sub: &Submission,
+) -> Result<bool, ()> {
+    let text = match serde_json::to_string(sub) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("跳过无法序列化的会话提交：{e}");
+            return Ok(false);
+        }
+    };
+    if sink.send(Message::Text(text.into())).await.is_err() {
+        return Err(());
+    }
+    Ok(true)
+}
+
 async fn connect_once(
     url: &str,
     target: &mut SessionTarget,
     cmds: &mut mpsc::UnboundedReceiver<SessionCommand>,
+    pending: &mut VecDeque<SessionCommand>,
     ev: &mpsc::UnboundedSender<StreamEvent>,
 ) -> Outcome {
     let connected = tokio::time::timeout(
@@ -240,13 +272,20 @@ async fn connect_once(
         Err(_) => {
             return Outcome::Closed {
                 reason: "连接超时（>10s，可能经 DERP 中继或桌面端服务未开启）".into(),
-                opened: false,
+                healthy: false,
             };
         }
         Ok(Err(e)) => {
+            let (status, message) = describe_ws_error_with_status(&e);
+            if matches!(status, Some(401 | 404 | 426)) {
+                return Outcome::Failed {
+                    code: format!("http_{}", status.unwrap_or_default()),
+                    message,
+                };
+            }
             return Outcome::Closed {
-                reason: describe_ws_error(e),
-                opened: false,
+                reason: message,
+                healthy: false,
             };
         }
         Ok(Ok(pair)) => pair,
@@ -255,19 +294,40 @@ async fn connect_once(
         return Outcome::Shutdown;
     }
 
+    let opened_at = Instant::now();
+    let mut last_rx = opened_at;
+    let mut received_valid_frame = false;
     let (mut sink, mut stream) = ws.split();
+
+    // 重连成功后按原顺序补发退避期间排队的提交；发送失败则放回队首等待下次重连。
+    while let Some(cmd) = pending.pop_front() {
+        let SessionCommand::Submit(sub) = cmd;
+        if send_submission(&mut sink, &sub).await.is_err() {
+            pending.push_front(SessionCommand::Submit(sub));
+            return Outcome::Closed {
+                reason: "补发排队消息失败".into(),
+                healthy: false,
+            };
+        }
+    }
+
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await; // interval 的首个 tick 立即完成，跳过。
     let mut first_frame = true;
 
+    let is_healthy = |rx_ok: bool| rx_ok || opened_at.elapsed() >= HEALTHY_OPEN_DURATION;
+
     loop {
         tokio::select! {
             cmd = cmds.recv() => match cmd {
                 Some(SessionCommand::Submit(sub)) => {
-                    let text = serde_json::to_string(&sub).unwrap_or_default();
-                    if sink.send(Message::Text(text.into())).await.is_err() {
-                        return Outcome::Closed { reason: "发送提交失败".into(), opened: true };
+                    if send_submission(&mut sink, &sub).await.is_err() {
+                        pending.push_front(SessionCommand::Submit(sub));
+                        return Outcome::Closed {
+                            reason: "发送提交失败".into(),
+                            healthy: is_healthy(received_valid_frame),
+                        };
                     }
                 }
                 None => {
@@ -277,6 +337,7 @@ async fn connect_once(
             },
             msg = stream.next() => match msg {
                 Some(Ok(Message::Text(txt))) => {
+                    last_rx = Instant::now();
                     let txt = txt.as_str();
                     if first_frame
                         && let Some(rejected) = open_rejection(txt)
@@ -285,24 +346,27 @@ async fn connect_once(
                     }
                     first_frame = false;
                     let delivered = match serde_json::from_str::<WireEvent>(txt) {
-                        Ok(we) => match we.msg {
-                            WireEventMsg::Known(msg) => {
-                                // 新建会话首连不带 session_id；桌面端用 SessionConfigured 分配。
-                                // 记住它，断线重连时才能回到同一个会话，而不是再开一个。
-                                if let EventMsg::SessionConfigured(cfg) = msg.as_ref() {
-                                    bind_session_id(target, &cfg.session_id.to_string());
+                        Ok(we) => {
+                            received_valid_frame = true;
+                            match we.msg {
+                                WireEventMsg::Known(msg) => {
+                                    // 新建会话首连不带 session_id；桌面端用 SessionConfigured 分配。
+                                    // 记住它，断线重连时才能回到同一个会话，而不是再开一个。
+                                    if let EventMsg::SessionConfigured(cfg) = msg.as_ref() {
+                                        bind_session_id(target, &cfg.session_id.to_string());
+                                    }
+                                    ev.send(StreamEvent::Event(Event {
+                                        id: we.id,
+                                        msg: *msg,
+                                        seq: we.seq,
+                                    }))
                                 }
-                                ev.send(StreamEvent::Event(Event {
-                                    id: we.id,
-                                    msg: *msg,
-                                    seq: we.seq,
-                                }))
+                                WireEventMsg::Unknown(u) => ev.send(StreamEvent::Unknown {
+                                    raw_type: u.raw_type,
+                                    payload: u.payload,
+                                }),
                             }
-                            WireEventMsg::Unknown(u) => ev.send(StreamEvent::Unknown {
-                                raw_type: u.raw_type,
-                                payload: u.payload,
-                            }),
-                        },
+                        }
                         Err(e) => {
                             log::warn!("忽略无法解析的会话帧：{e}");
                             Ok(())
@@ -313,17 +377,39 @@ async fn connect_once(
                     }
                 }
                 Some(Ok(Message::Close(_))) => {
-                    return Outcome::Closed { reason: "桌面端关闭了会话流".into(), opened: true };
+                    return Outcome::Closed {
+                        reason: "桌面端关闭了会话流".into(),
+                        healthy: is_healthy(received_valid_frame),
+                    };
                 }
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => {
+                    last_rx = Instant::now();
+                }
                 Some(Err(e)) => {
-                    return Outcome::Closed { reason: describe_ws_error(e), opened: true };
+                    return Outcome::Closed {
+                        reason: describe_ws_error_with_status(&e).1,
+                        healthy: is_healthy(received_valid_frame),
+                    };
                 }
-                None => return Outcome::Closed { reason: "连接已断开".into(), opened: true },
+                None => {
+                    return Outcome::Closed {
+                        reason: "连接已断开".into(),
+                        healthy: is_healthy(received_valid_frame),
+                    };
+                }
             },
             _ = ping.tick() => {
+                if last_rx.elapsed() >= PONG_TIMEOUT {
+                    return Outcome::Closed {
+                        reason: "连接心跳超时".into(),
+                        healthy: false,
+                    };
+                }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    return Outcome::Closed { reason: "连接已失效".into(), opened: true };
+                    return Outcome::Closed {
+                        reason: "连接已失效".into(),
+                        healthy: is_healthy(received_valid_frame),
+                    };
                 }
             }
         }
@@ -353,19 +439,18 @@ fn open_rejection(txt: &str) -> Option<Outcome> {
     if msg.and_then(|m| m.get("type")).and_then(Value::as_str) == Some("error")
         && msg.and_then(|m| m.get("code")).and_then(Value::as_str) == Some(OPEN_FAILED_CODE)
     {
-        let message = msg
+        let raw = msg
             .and_then(|m| m.get("message"))
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+            .unwrap_or_default();
         return Some(Outcome::Failed {
             code: OPEN_FAILED_CODE.into(),
-            message,
+            message: translate_server_message(raw),
         });
     }
     let error = v.get("error").and_then(Value::as_str)?;
     Some(Outcome::Failed {
         code: "open_rejected".into(),
-        message: error.to_string(),
+        message: translate_server_message(error),
     })
 }

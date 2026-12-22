@@ -9,13 +9,37 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, input::Input};
 
 use super::term_view::TerminalView;
 
+/// 方向键枚举（消除对 `seq[2]` 字节下标的隐式假设）。
+#[derive(Clone, Copy)]
+pub(super) enum ArrowDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl ArrowDir {
+    pub(super) fn sequence(self, app_cursor: bool) -> &'static [u8] {
+        match (app_cursor, self) {
+            (false, Self::Up) => b"\x1b[A",
+            (false, Self::Down) => b"\x1b[B",
+            (false, Self::Right) => b"\x1b[C",
+            (false, Self::Left) => b"\x1b[D",
+            (true, Self::Up) => b"\x1bOA",
+            (true, Self::Down) => b"\x1bOB",
+            (true, Self::Right) => b"\x1bOC",
+            (true, Self::Left) => b"\x1bOD",
+        }
+    }
+}
+
 /// 一个快捷键。
 #[derive(Clone, Copy)]
 pub(super) enum Key {
     /// 固定的字节序列。
     Raw(&'static [u8]),
-    /// `CSI` 形式的方向键（`\x1b[A` 等），应用光标模式下换成 `SS3`。
-    Arrow(&'static [u8]),
+    /// 方向键，应用光标模式下换成 `SS3`。
+    Arrow(ArrowDir),
     /// 本地清屏，不发给桌面端。
     Clear,
     /// 复制可见区域文本（含滚动回看位置）到剪贴板，不发给桌面端。
@@ -28,10 +52,10 @@ const KEYS: &[(&str, &str, Key)] = &[
     ("term-key-ctrl-d", "Ctrl+D", Key::Raw(b"\x04")),
     ("term-key-esc", "Esc", Key::Raw(b"\x1b")),
     ("term-key-tab", "Tab", Key::Raw(b"\t")),
-    ("term-key-up", "↑", Key::Arrow(b"\x1b[A")),
-    ("term-key-down", "↓", Key::Arrow(b"\x1b[B")),
-    ("term-key-left", "←", Key::Arrow(b"\x1b[D")),
-    ("term-key-right", "→", Key::Arrow(b"\x1b[C")),
+    ("term-key-up", "↑", Key::Arrow(ArrowDir::Up)),
+    ("term-key-down", "↓", Key::Arrow(ArrowDir::Down)),
+    ("term-key-left", "←", Key::Arrow(ArrowDir::Left)),
+    ("term-key-right", "→", Key::Arrow(ArrowDir::Right)),
     ("term-key-copy", "复制", Key::CopyScreen),
     ("term-key-clear", "清屏", Key::Clear),
 ];
@@ -50,9 +74,8 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
     let theme = cx.theme().clone();
     let connected = view.is_open();
     let input = view.input.clone();
-    let empty = input.read(cx).value().trim().is_empty();
     let keys = KEYS.iter().map(|(id, label, key)| {
-        // 「复制」只作用于本地可见缓冲，断开时也可用；其余键需要连接。
+        // 「复制」与「清屏」只作用于本地缓冲，断开时也可用；其余键需要连接。
         let local_only = matches!(key, Key::CopyScreen | Key::Clear);
         div().flex_none().child(
             Button::new(*id)
@@ -97,7 +120,7 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
                         .primary()
                         .small()
                         .label("发送")
-                        .disabled(!connected || empty)
+                        .disabled(!connected)
                         .on_click(cx.listener(|this, _, window, cx| this.send_line(window, cx))),
                 ),
         )

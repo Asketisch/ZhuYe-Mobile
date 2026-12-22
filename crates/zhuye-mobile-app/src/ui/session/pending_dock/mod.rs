@@ -5,17 +5,14 @@
 //! 选择题见 [`question`]，自由文本询问见 [`ask`]。
 
 mod ask;
+mod parts;
 mod question;
 
-use std::collections::HashMap;
-
-use gpui::{
-    AnyElement, App, Context, ElementId, Entity, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable, StyledExt,
-    input::{Input, InputEvent, InputState},
+    ActiveTheme, Sizable,
+    input::{Input, InputState},
     text::TextView,
 };
 use zhuye_mobile_core::{
@@ -25,8 +22,8 @@ use zhuye_mobile_core::{
 use zhuye_protocol::{McpElicitationKind, PlanApprovalChoice, ReviewDecision, RiskLevel};
 
 use super::chat_view::ChatView;
-use crate::platform;
 use crate::ui::{keyed, mono_block, pill};
+use parts::{ensure_input, on_plain_input_event, scroll_block, title_row};
 
 /// 与 PWA 相同的默认拒绝原因。
 const DENY_REASON: &str = "用户在移动端拒绝";
@@ -50,12 +47,16 @@ impl ChatView {
             self.ask_inputs.clear();
             self.custom_inputs.clear();
             self.deny_inputs.clear();
+            self.input_subs.clear();
+            self.selections.clear();
             return None;
         }
         self.prune_inputs(&cards);
-        self.ensure_ask_inputs(&cards, window, cx);
-        self.ensure_question_inputs(&cards, window, cx);
-        self.ensure_deny_inputs(&cards, window, cx);
+        if self.writable {
+            self.ensure_ask_inputs(&cards, window, cx);
+            self.ensure_question_inputs(&cards, window, cx);
+            self.ensure_deny_inputs(&cards, window, cx);
+        }
         let theme = cx.theme().clone();
         let views: Vec<AnyElement> = cards
             .iter()
@@ -79,7 +80,7 @@ impl ChatView {
         )
     }
 
-    /// 丢掉已不在挂起列表里的请求所对应的作答与输入框。
+    /// 丢掉已不在挂起列表里的请求所对应的作答、输入框与订阅。
     fn prune_inputs(&mut self, cards: &[PendingCard]) {
         let alive = |id: &str| cards.iter().any(|card| card.request_id == id);
         self.ask_inputs.retain(|id, _| alive(id));
@@ -87,6 +88,11 @@ impl ChatView {
         self.custom_inputs
             .retain(|key, _| key.split_once(':').is_some_and(|(id, _)| alive(id)));
         self.deny_inputs.retain(|id, _| alive(id));
+        self.input_subs.retain(|key, _| {
+            let id = key.strip_prefix("deny:").unwrap_or(key);
+            let id = id.split_once(':').map(|(r, _)| r).unwrap_or(id);
+            alive(id)
+        });
     }
 
     /// 审批卡片的拒绝原因输入框；与 PWA 一样可选，留空则用默认原因。
@@ -102,28 +108,14 @@ impl ChatView {
             }
             ensure_input(
                 &mut self.deny_inputs,
-                &mut self.subscriptions,
+                &mut self.input_subs,
                 &card.request_id,
+                &format!("deny:{}", card.request_id),
                 window,
                 cx,
                 |window, cx| InputState::new(window, cx).placeholder("拒绝原因（可选）"),
-                Self::on_deny_input_event,
+                on_plain_input_event,
             );
-        }
-    }
-
-    fn on_deny_input_event(
-        &mut self,
-        ev: &InputEvent,
-        _: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match ev {
-            InputEvent::Focus => platform::show_keyboard(),
-            InputEvent::Blur => platform::hide_keyboard(),
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => {}
         }
     }
 
@@ -157,7 +149,7 @@ impl ChatView {
     }
 
     fn pending_card(
-        &self,
+        &mut self,
         card: &PendingCard,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
@@ -221,16 +213,16 @@ impl ChatView {
             } => {
                 body.push(title_row("计划审批", theme));
                 match markdown {
-                    Some(markdown) => body.push(
-                        TextView::markdown(
-                            keyed("plan", card.request_id.clone()),
-                            markdown.clone(),
-                        )
-                        .w_full()
-                        .min_w_0()
-                        .text_base()
-                        .into_any_element(),
-                    ),
+                    Some(markdown) => {
+                        let shared = self.cached_markdown(format!("plan:{id}"), markdown);
+                        body.push(
+                            TextView::markdown(keyed("plan", card.request_id.clone()), shared)
+                                .w_full()
+                                .min_w_0()
+                                .text_base()
+                                .into_any_element(),
+                        );
+                    }
                     None => body.push(scroll_block(
                         keyed("plan-task", id),
                         task.as_deref().unwrap_or(card.summary.as_str()),
@@ -238,36 +230,43 @@ impl ChatView {
                     )),
                 }
                 if can_act {
-                    // 计划审批回执用的是计划 id；没有时退回请求 id（与 PWA 一致）。
-                    let plan_id = if plan_id.is_empty() {
+                    // 计划审批回执载荷用计划 id，追踪状态与按钮 ID 始终用 card.request_id。
+                    let op_id = if plan_id.is_empty() {
                         id
                     } else {
                         plan_id.as_str()
-                    };
-                    actions.push(self.action(
-                        "plan-auto",
-                        "自动模式执行",
-                        BtnStyle::Primary,
-                        plan_id,
-                        |id| ops::plan_approval(id, PlanApprovalChoice::AutoMode),
-                        cx,
-                    ));
-                    actions.push(self.action(
-                        "plan-manual",
-                        "逐项确认",
-                        BtnStyle::Outline,
-                        plan_id,
-                        |id| ops::plan_approval(id, PlanApprovalChoice::ManualApprove),
-                        cx,
-                    ));
-                    actions.push(self.action(
-                        "plan-revise",
-                        "退回修订",
-                        BtnStyle::Danger,
-                        plan_id,
-                        |id| ops::plan_approval(id, PlanApprovalChoice::Revise),
-                        cx,
-                    ));
+                    }
+                    .to_owned();
+                    for (key, label, style, choice) in [
+                        (
+                            "plan-auto",
+                            "自动模式执行",
+                            BtnStyle::Primary,
+                            PlanApprovalChoice::AutoMode,
+                        ),
+                        (
+                            "plan-manual",
+                            "逐项确认",
+                            BtnStyle::Outline,
+                            PlanApprovalChoice::ManualApprove,
+                        ),
+                        (
+                            "plan-revise",
+                            "退回修订",
+                            BtnStyle::Danger,
+                            PlanApprovalChoice::Revise,
+                        ),
+                    ] {
+                        let op_id = op_id.clone();
+                        actions.push(self.action(
+                            key,
+                            label,
+                            style,
+                            id,
+                            move |_| ops::plan_approval(&op_id, choice),
+                            cx,
+                        ));
+                    }
                 }
             }
             PendingKind::Question { questions } => {
@@ -332,10 +331,15 @@ impl ChatView {
                 .child("已回复，等待桌面端确认…")
                 .into_any_element()
         } else if !self.writable {
+            let reason = if self.target.readonly() {
+                "只读模式：当前桌面端正在查看另一台远端主机"
+            } else {
+                "只读模式：桌面端未允许远程写入"
+            };
             div()
                 .text_xs()
                 .text_color(theme.warning)
-                .child("只读模式：桌面端未允许远程写入")
+                .child(reason)
                 .into_any_element()
         } else {
             div()
@@ -426,55 +430,4 @@ impl ChatView {
             )
             .into_any_element()
     }
-}
-
-/// 按需创建一个输入框并订阅它的事件；同一个 `key` 只创建一次。
-pub(super) fn ensure_input(
-    inputs: &mut HashMap<String, Entity<InputState>>,
-    subscriptions: &mut Vec<Subscription>,
-    key: &str,
-    window: &mut Window,
-    cx: &mut Context<ChatView>,
-    build: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
-    on_event: fn(&mut ChatView, &InputEvent, &str, &mut Window, &mut Context<ChatView>),
-) {
-    use std::collections::hash_map::Entry;
-    if let Entry::Vacant(entry) = inputs.entry(key.to_owned()) {
-        let input = cx.new(|cx| build(window, cx));
-        let event_key = key.to_owned();
-        let subscription = cx.subscribe_in(&input, window, move |this, _, ev, window, cx| {
-            on_event(this, ev, &event_key, window, cx)
-        });
-        subscriptions.push(subscription);
-        entry.insert(input);
-    }
-}
-
-fn title_row(text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
-    div()
-        .flex()
-        .items_start()
-        .gap_2()
-        .text_sm()
-        .font_semibold()
-        .text_color(theme.warning)
-        .child(Icon::new(IconName::TriangleAlert).small())
-        .child(div().flex_1().min_w_0().child(text.to_owned()))
-        .into_any_element()
-}
-
-/// 可滚动的等宽详情块（工具参数、决策预览等）。
-fn scroll_block(id: ElementId, text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
-    div()
-        .id(id)
-        .max_h(px(140.))
-        .overflow_y_scroll()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.background)
-        .font_family(theme.mono_font_family.clone())
-        .text_size(theme.mono_font_size)
-        .text_color(theme.muted_foreground)
-        .child(text.to_owned())
-        .into_any_element()
 }

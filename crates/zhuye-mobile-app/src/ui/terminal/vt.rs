@@ -3,7 +3,7 @@
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::Point;
+use alacritty_terminal::index::{Line, Point};
 use alacritty_terminal::term::{Config, Term, TermMode, cell};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
@@ -101,37 +101,67 @@ impl Vt {
         self.term.mode().contains(TermMode::APP_CURSOR)
     }
 
-    /// 本地清屏：清掉回滚缓冲与可见区域，光标回到左上角。
+    /// 彻底重置终端状态（重连时使用）：清掉备用屏幕、光标模式、滚动区、残余解析态与历史。
+    pub(super) fn reset(&mut self) {
+        *self = Self::new(self.size);
+    }
+
+    /// 本地清屏：重置解析器、清掉回滚缓冲与可见区域，光标回到左上角（不经 VT 解析器以免被残余转义吞掉）。
     pub(super) fn clear_screen(&mut self) {
-        self.term.grid_mut().clear_history();
-        self.feed("\x1b[2J\x1b[H");
+        self.parser = Processor::new();
+        self.term.scroll_display(Scroll::Bottom);
+        let default_cell = cell::Cell::default();
+        let grid = self.term.grid_mut();
+        grid.clear_history();
+        for row in 0..self.size.rows as i32 {
+            grid[Line(row)].reset(&default_cell);
+        }
+        grid.cursor.point = Point::default();
+        grid.cursor.input_needs_wrap = false;
     }
 
     /// 可见区域（含滚动回看位置）的纯文本，供「复制」使用。
-    /// 宽字符的占位格不产出；每行去掉尾部空白，整体去掉首尾空行。
+    /// 宽字符占位格不产出；保留组合/ZWJ 零宽字符，合并软换行，去掉行尾空白与首尾空行。
     pub(super) fn visible_text(&self) -> String {
         let grid = self.term.grid();
         let offset = grid.display_offset();
         let rows = self.size.rows;
         let mut lines: Vec<String> = vec![String::new(); rows];
+        let mut wrapped: Vec<bool> = vec![false; rows];
         for indexed in grid.display_iter() {
             let row = (indexed.point.line.0 + offset as i32) as usize;
             let Some(line) = lines.get_mut(row) else {
                 break;
             };
             let cell = indexed.cell;
-            // 宽字符后面的占位格不产出文本，避免出现多余空格。
-            if cell.flags.contains(cell::Flags::WIDE_CHAR_SPACER) {
+            if indexed.point.column.0 + 1 == self.size.cols
+                && cell.flags.contains(cell::Flags::WRAPLINE)
+            {
+                wrapped[row] = true;
+            }
+            if cell
+                .flags
+                .intersects(cell::Flags::WIDE_CHAR_SPACER | cell::Flags::LEADING_WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             line.push(cell.c);
+            if let Some(zero) = cell.zerowidth() {
+                line.extend(zero);
+            }
         }
-        let joined = lines
-            .iter()
-            .map(|line| line.trim_end())
-            .collect::<Vec<_>>()
-            .join("\n");
-        joined.trim_matches('\n').to_owned()
+        let mut out = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            if wrapped[i] {
+                out.push_str(line);
+            } else {
+                out.push_str(line.trim_end());
+                if i + 1 < rows {
+                    out.push('\n');
+                }
+            }
+        }
+        out.trim_matches('\n').to_owned()
     }
 }
 

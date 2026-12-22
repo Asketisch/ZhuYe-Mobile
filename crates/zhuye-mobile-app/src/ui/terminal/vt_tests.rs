@@ -137,3 +137,27 @@ fn visible_text_returns_the_viewport_with_scrollback() {
     assert!(top.starts_with("L1"));
     assert!(!top.contains("L6"));
 }
+
+#[test]
+fn clear_screen_recovers_mid_escape_and_reset_exits_alt_screen() {
+    let mut vt = Vt::new(Size { cols: 20, rows: 4 });
+    vt.feed("hello\x1b["); // 故意留一个未结束的 CSI 序列。
+    vt.clear_screen();
+    assert_eq!(vt.visible_text(), "");
+    assert_eq!(vt.cursor(), alacritty_terminal::index::Point::default());
+
+    vt.feed("\x1b[?1049h\x1b[?1h\x1b[?25l");
+    assert!(vt.alt_screen());
+    assert!(vt.app_cursor());
+    vt.reset();
+    assert!(!vt.alt_screen());
+    assert!(!vt.app_cursor());
+    assert!(vt.term().mode().contains(TermMode::SHOW_CURSOR));
+}
+
+#[test]
+fn visible_text_keeps_wide_and_zerowidth_chars() {
+    let mut vt = Vt::new(Size { cols: 10, rows: 2 });
+    vt.feed("中文e\u{0301}");
+    assert_eq!(vt.visible_text(), "中文e\u{0301}");
+}

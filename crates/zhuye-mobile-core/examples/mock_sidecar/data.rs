@@ -61,24 +61,38 @@ pub(crate) fn sessions(query: &HashMap<String, String>) -> Value {
         .get("workspace")
         .map(String::as_str)
         .unwrap_or(PROJECT);
-    let mut all = vec![
+    let mut all: Vec<(
+        std::borrow::Cow<'static, str>,
+        std::borrow::Cow<'static, str>,
+        &'static str,
+        &'static str,
+        i64,
+        u32,
+    )> = vec![
         (
-            H1,
-            "梳理远程连接的鉴权流程",
+            H1.into(),
+            "梳理远程连接的鉴权流程".into(),
             PROJECT,
             "gpt-5",
             1_735_689_600,
             42u32,
         ),
         (
-            H2,
-            "修复终端 resize 时的列数计算",
+            H2.into(),
+            "修复终端 resize 时的列数计算".into(),
             PROJECT,
             "gpt-5",
             1_735_000_000,
             17,
         ),
-        (H3, "撰写使用指南", DOCS, "gpt-5-mini", 1_734_000_000, 9),
+        (
+            H3.into(),
+            "撰写使用指南".into(),
+            DOCS,
+            "gpt-5-mini",
+            1_734_000_000,
+            9,
+        ),
     ];
     // 追加一批生成的会话把总数凑过一页（HISTORY_LIMIT = 50）：历史会话的
     // 「加载更多」分页要有东西可翻。生成的条目时间依次变旧、跨两个工作区
@@ -88,8 +102,8 @@ pub(crate) fn sessions(query: &HashMap<String, String>) -> Value {
         let ws = if i % 4 == 3 { DOCS } else { PROJECT };
         let started = 1_733_000_000_i64 - (i as i64) * 86_400;
         all.push((
-            Box::leak(format!("22222222-2222-4222-8222-{i:012}").into_boxed_str()),
-            Box::leak(format!("分页验证会话 #{:02}", i + 1).into_boxed_str()),
+            format!("22222222-2222-4222-8222-{i:012}").into(),
+            format!("分页验证会话 #{:02}", i + 1).into(),
             ws,
             "gpt-5-mini",
             started,

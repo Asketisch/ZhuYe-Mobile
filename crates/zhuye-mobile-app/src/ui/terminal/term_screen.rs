@@ -10,6 +10,15 @@ use super::term_render::{self, Palette};
 use super::term_view::{Link, TerminalView};
 use crate::ui::pill;
 
+/// 终端状态栏断开标签的最大字符数，防止长报错文本把「重新连接」推出窄屏。
+fn status_pill_text(reason: &str) -> String {
+    let mut chars = reason.char_indices();
+    match chars.nth(24) {
+        Some((cut, _)) => format!("{}…", &reason[..cut]),
+        None => reason.to_owned(),
+    }
+}
+
 pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> AnyElement {
     let theme = cx.theme().clone();
     let palette = Palette {
@@ -32,7 +41,7 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
                 theme.muted_foreground,
             )
         }
-        Link::Closed(reason) => pill(reason.clone(), theme.warning),
+        Link::Closed(reason) => pill(status_pill_text(reason), theme.warning),
     };
     div()
         .size_full()
@@ -49,9 +58,17 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
                 .py_1p5()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(status)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(1.0)
+                        .overflow_hidden()
+                        .child(status),
+                )
                 .child(div().flex_1())
-                .when(closed, |d| d.child(input_bar::reconnect_button(cx))),
+                .when(closed, |d| {
+                    d.child(div().flex_none().child(input_bar::reconnect_button(cx)))
+                }),
         )
         .child(
             div()

@@ -46,11 +46,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(item) = self.model.items.get(ix).cloned() else {
+        let Some(item_kind) = self.model.items.get(ix) else {
             return div().into_any_element();
         };
         let expanded = self.expanded.contains(&ix);
-        match &item {
+        match item_kind {
             ChatItem::Message {
                 role: Role::User,
                 text,
@@ -62,6 +62,8 @@ impl ChatView {
                 if text.is_empty() {
                     div().into_any_element()
                 } else {
+                    let raw = text.clone();
+                    let shared = self.cached_markdown(format!("msg:{ix}"), &raw);
                     // 助手回复右侧放一个复制按钮：复制的是 markdown 原文。
                     div()
                         .w_full()
@@ -70,12 +72,12 @@ impl ChatView {
                         .items_start()
                         .gap_1()
                         .child(
-                            TextView::markdown(("assistant", ix), text.clone())
-                                .w_full()
+                            TextView::markdown(("assistant", ix), shared)
+                                .flex_1()
                                 .min_w_0()
                                 .text_base(),
                         )
-                        .child(self.copy_button(("copy-msg", ix), text.clone(), cx))
+                        .child(self.copy_button(("copy-msg", ix), raw, cx))
                         .into_any_element()
                 }
             }
@@ -87,10 +89,14 @@ impl ChatView {
                 if text.is_empty() {
                     div().into_any_element()
                 } else {
-                    self.thinking_row(ix, text, expanded, &theme, cx)
+                    let text = text.clone();
+                    self.thinking_row(ix, &text, expanded, &theme, cx)
                 }
             }
-            ChatItem::ToolCall { .. } => self.tool_row(ix, &item, expanded, &theme, cx),
+            ChatItem::ToolCall { .. } => {
+                let item = item_kind.clone();
+                self.tool_row(ix, &item, expanded, &theme, cx)
+            }
             ChatItem::Notice { text } => notice(text, &theme),
             ChatItem::Error { code, message } => error_box(format!("{message}（{code}）"), cx),
         }
@@ -353,11 +359,12 @@ fn tool_section(
         .into_any_element()
 }
 
-/// 超出上限的文本截断并标注原始长度。
+/// 超出上限的文本单次扫描截断并标注原始长度。
 fn clip(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+    let mut chars = text.char_indices();
+    let Some((cut, _)) = chars.nth(max_chars) else {
         return text.to_owned();
-    }
-    let head: String = text.chars().take(max_chars).collect();
-    format!("{head}\n…（已截断，共 {} 字符）", text.chars().count())
+    };
+    let total = max_chars + 1 + chars.count();
+    format!("{}\n…（已截断，共 {total} 字符）", &text[..cut])
 }

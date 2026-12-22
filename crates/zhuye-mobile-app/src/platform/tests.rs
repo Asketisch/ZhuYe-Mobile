@@ -19,6 +19,8 @@ fn other_schemes_and_hosts_are_ignored() {
     assert_eq!(parse_deep_link("zhuye://open"), None);
     assert_eq!(parse_deep_link("https://example.com/mobile"), None);
     assert_eq!(parse_deep_link("zhuye://add"), None);
+    assert_eq!(parse_deep_link("zhuye://add?url="), None);
+    assert_eq!(parse_deep_link("zhuye://add?url=%20%20"), None);
     assert_eq!(parse_deep_link("not a url"), None);
 }
 
@@ -63,4 +65,14 @@ fn seed_routes_map_to_screens() {
         ..seed.clone()
     };
     assert_eq!(seed_route(&unknown, "p"), None);
+    let empty_chat = Seed {
+        open: Some("chat:".into()),
+        ..seed.clone()
+    };
+    assert_eq!(seed_route(&empty_chat, "p"), None);
+    let empty_file = Seed {
+        open: Some("file:   ".into()),
+        ..seed
+    };
+    assert_eq!(seed_route(&empty_file, "p"), None);
 }

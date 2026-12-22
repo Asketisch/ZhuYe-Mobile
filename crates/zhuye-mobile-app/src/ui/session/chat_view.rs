@@ -6,22 +6,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
+};
 use gpui_kit::component::{
     ActiveTheme,
     input::{InputState, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
 };
-use zhuye_mobile_core::{
-    MobileError, PeerClient, ops,
-    protocol::SessionSnapshot,
-    reducer::ChatModel,
-    ws::{SessionEvents, SessionStream, SessionSubmitter, StreamEvent},
-};
-use zhuye_protocol::{Event, EventMsg, Submission};
+use zhuye_mobile_core::{MobileError, PeerClient, ops, reducer::ChatModel, ws::SessionSubmitter};
+use zhuye_protocol::Submission;
 
 use crate::platform;
-use crate::state::{AppState, ChatTarget, spawn_io};
+use crate::state::{AppState, ChatTarget};
 use crate::ui::{permission_mode_label, pill};
 
 /// 与桌面端会话流的连接状态。
@@ -66,11 +63,23 @@ pub struct ChatView {
     pub(super) custom_inputs: HashMap<String, Entity<InputState>>,
     /// 审批拒绝原因输入框，按请求 id；留空时用默认原因。
     pub(super) deny_inputs: HashMap<String, Entity<InputState>>,
-    client: Option<Arc<PeerClient>>,
+    /// 各挂起输入框的事件订阅，随对应输入框一同释放。
+    pub(super) input_subs: HashMap<String, Subscription>,
+    /// Markdown 渲染缓存：保持 `SharedString` 指针稳定以命中 `TextView` 的指针相等缓存。
+    pub(super) md_cache: HashMap<String, SharedString>,
+    /// 重命名对话框输入框订阅（每次弹窗替换）。
+    pub(super) dialog_sub: Option<Subscription>,
+    pub(super) client: Option<Arc<PeerClient>>,
     pub(super) submitter: Option<SessionSubmitter>,
     /// 是否成功连上过：用于区分首次连接与重连。
-    ever_opened: bool,
-    pub(super) subscriptions: Vec<Subscription>,
+    pub(super) ever_opened: bool,
+    /// 快照请求代际号与内容变更计数：防过期快照覆盖更新的 WS 事件或新快照。
+    pub(super) snapshot_seq: u64,
+    pub(super) content_seq: u64,
+    pub(super) snapshot_loading: bool,
+    /// 会话流代际号：重新打开连接时递增，忽略旧任务事件。
+    pub(super) stream_gen: u64,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ChatView {
@@ -96,6 +105,7 @@ impl ChatView {
         let subscription = cx.subscribe_in(&composer, window, |this, _, ev, window, cx| {
             this.on_composer_event(ev, window, cx)
         });
+        let observe_app = cx.observe(&app, |this, app, cx| this.sync_capabilities(&app, cx));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let (writable, mobile_web) = {
             let app = app.read(cx);
@@ -120,100 +130,31 @@ impl ChatView {
             ask_inputs: HashMap::new(),
             custom_inputs: HashMap::new(),
             deny_inputs: HashMap::new(),
+            input_subs: HashMap::new(),
+            md_cache: HashMap::new(),
+            dialog_sub: None,
             client: None,
             submitter: None,
             ever_opened: false,
-            subscriptions: vec![subscription],
+            snapshot_seq: 0,
+            content_seq: 0,
+            snapshot_loading: false,
+            stream_gen: 0,
+            _subscriptions: vec![subscription, observe_app],
         };
         this.open(cx);
         this
     }
 
-    /// 建立客户端、拉快照（有会话 id 时）并连接会话流。
-    fn open(&mut self, cx: &mut Context<Self>) {
-        let runtime = self.app.read(cx).runtime.clone();
-        let client = match self.app.read(cx).client(&self.peer_id) {
-            Ok(client) => Arc::new(client),
-            Err(e) => {
-                self.link = Link::Failed(e.to_string());
-                return;
-            }
-        };
-        self.client = Some(client.clone());
-        if self.target.session_id().is_some() && self.mobile_web {
-            self.load_snapshot(cx);
+    pub(super) fn cached_markdown(&mut self, key: String, text: &str) -> SharedString {
+        if let Some(existing) = self.md_cache.get(&key)
+            && existing.as_ref() == text
+        {
+            return existing.clone();
         }
-        // 与 PWA 一致：桌面端正在查看另一台远端主机时只展示快照，不挂会话流。
-        if self.target.readonly() {
-            self.link = Link::ReadOnly;
-            return;
-        }
-        let stream = SessionStream::connect(&runtime, client, self.target.to_session_target());
-        let (submitter, events) = stream.into_parts();
-        self.submitter = Some(submitter);
-        self.pump(events, cx);
-    }
-
-    /// 独占事件接收端，把每条事件交给视图处理；视图销毁后任务结束。
-    fn pump(&mut self, mut events: SessionEvents, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            while let Some(ev) = events.recv().await {
-                if this
-                    .update(cx, |view, cx| view.on_stream_event(ev, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn on_stream_event(&mut self, ev: StreamEvent, cx: &mut Context<Self>) {
-        match ev {
-            StreamEvent::Opened => {
-                let reconnect = self.ever_opened;
-                self.ever_opened = true;
-                self.link = Link::Open;
-                if reconnect {
-                    // 断线期间的事件已经错过：重拉快照对齐；桌面端也会重新下发挂起项。
-                    self.responded.clear();
-                    self.load_snapshot(cx);
-                }
-            }
-            StreamEvent::Event(ev) => self.apply_event(ev, cx),
-            StreamEvent::Unknown { raw_type, .. } => {
-                log::debug!("忽略未知事件类型 {raw_type}");
-            }
-            StreamEvent::Closed { reason } => self.link = Link::Reconnecting(reason),
-            StreamEvent::Failed { code, message } => {
-                log::warn!("会话流被拒绝（{code}）：{message}");
-                self.submitter = None;
-                self.link = Link::Failed(message.clone());
-                self.app.update(cx, |app, cx| {
-                    app.toast_error(
-                        &MobileError::Stream(format!("无法打开会话流：{message}")),
-                        cx,
-                    )
-                });
-            }
-        }
-        cx.notify();
-    }
-
-    fn apply_event(&mut self, ev: Event, cx: &mut Context<Self>) {
-        let before = self.model.items.len();
-        if let EventMsg::InteractionResolved(e) = &ev.msg {
-            self.responded.remove(e.request_id.as_str());
-            self.selections.remove(e.request_id.as_str());
-            self.ask_inputs.remove(e.request_id.as_str());
-            let prefix = format!("{}:", e.request_id);
-            self.custom_inputs
-                .retain(|key, _| !key.starts_with(&prefix));
-            self.deny_inputs.remove(e.request_id.as_str());
-        }
-        self.model.apply(&ev);
-        self.sync_rows(before, cx);
+        let shared = SharedString::from(text.to_owned());
+        self.md_cache.insert(key, shared.clone());
+        shared
     }
 
     /// 把模型的变化同步给虚拟列表：新增的行 `append`，就地改写的行重新测量高度。
@@ -224,66 +165,23 @@ impl ChatView {
             if after > before {
                 scroller.append(after - before, cx);
             }
-            if let (Some(first), Some(last)) = (touched.first(), touched.last()) {
-                scroller.remeasure_items(*first..last + 1, cx);
+            for ix in touched {
+                scroller.remeasure_items(ix..ix + 1, cx);
             }
         });
         cx.notify();
     }
 
-    /// 会话 id：指定的目标，或新建会话经 `SessionConfigured` 拿到的 id。
-    fn session_id(&self) -> Option<String> {
-        self.target
-            .session_id()
-            .or(self.model.session_id.as_deref())
-            .map(str::to_owned)
-    }
-
-    fn load_snapshot(&mut self, cx: &mut Context<Self>) {
-        let (Some(client), Some(session_id)) = (self.client.clone(), self.session_id()) else {
-            return;
-        };
-        let workspace = self.target.workspace().map(str::to_owned);
-        let runtime = self.app.read(cx).runtime.clone();
-        spawn_io(
-            cx,
-            &runtime,
-            async move {
-                client
-                    .session_snapshot(&session_id, workspace.as_deref())
-                    .await
-            },
-            |this, result, cx| match result {
-                Ok(snapshot) => this.apply_snapshot(snapshot, cx),
-                Err(e) => {
-                    // 重连后的对齐失败不必打扰用户，事件流会继续补齐。
-                    if !this.ever_opened {
-                        this.show_error(&e, cx);
-                    }
-                }
-            },
-        );
-    }
-
-    /// 回到前台 / 手动刷新：重拉快照补齐错过的变化（连接层由会话流自己重连）。
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load_snapshot(cx);
-    }
-
-    fn apply_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) {
-        self.model.apply_snapshot(&snapshot);
-        self.model.drain_touched();
-        self.expanded.clear();
-        let len = self.model.items.len();
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.reset(len, cx);
-            scroller.scroll_to_end(cx);
-        });
-        cx.notify();
+    /// 记录一次本地乐观内容变更，防止在途旧快照回写覆盖。
+    pub(super) fn note_local_content_change(&mut self) {
+        self.content_seq = self.content_seq.wrapping_add(1);
     }
 
     /// 发送一条提交；失败时提示并返回 false。
     pub(super) fn send(&mut self, sub: Submission, cx: &mut Context<Self>) -> bool {
+        if !self.writable {
+            return false;
+        }
         let result = match &self.submitter {
             Some(submitter) => submitter.submit(sub),
             None => Err(MobileError::Stream("会话流未连接".into())),
@@ -337,7 +235,7 @@ impl ChatView {
         cx.notify();
     }
 
-    fn show_error(&mut self, e: &MobileError, cx: &mut Context<Self>) {
+    pub(super) fn show_error(&mut self, e: &MobileError, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| app.toast_error(e, cx));
     }
 
@@ -367,7 +265,9 @@ impl Render for ChatView {
         .flex_1()
         .min_h_0();
         let empty_hint = self.model.items.is_empty().then(|| {
-            let text = if matches!(self.target, ChatTarget::New { .. }) {
+            let text = if self.snapshot_loading {
+                "正在加载会话…"
+            } else if matches!(self.target, ChatTarget::New { .. }) {
                 "发送第一条消息开始新会话"
             } else {
                 "暂无消息"

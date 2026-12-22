@@ -1,0 +1,94 @@
+//! 挂起卡片共用小部件与输入框订阅辅助。
+
+use std::collections::HashMap;
+
+use gpui::{AnyElement, Context, ElementId, Entity, Subscription, Window, div, prelude::*, px};
+use gpui_kit::component::{
+    Icon, IconName, Sizable, StyledExt,
+    input::{InputEvent, InputState},
+};
+
+use super::super::chat_view::ChatView;
+use crate::platform;
+
+/// 通用纯文本输入框事件处理（软键盘弹出/收起与刷新）。
+pub(super) fn on_plain_input_event(
+    _: &mut ChatView,
+    ev: &InputEvent,
+    _: &str,
+    _: &mut Window,
+    cx: &mut Context<ChatView>,
+) {
+    match ev {
+        InputEvent::Focus => platform::show_keyboard(),
+        InputEvent::Blur => platform::hide_keyboard(),
+        InputEvent::Change => cx.notify(),
+        InputEvent::PressEnter { .. } => {}
+    }
+}
+
+/// 按需创建一个输入框并按 `sub_key` 登记订阅；同一个 `key` 只创建一次。
+pub(super) fn ensure_input(
+    inputs: &mut HashMap<String, Entity<InputState>>,
+    subs: &mut HashMap<String, Subscription>,
+    key: &str,
+    sub_key: &str,
+    window: &mut Window,
+    cx: &mut Context<ChatView>,
+    build: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
+    on_event: fn(&mut ChatView, &InputEvent, &str, &mut Window, &mut Context<ChatView>),
+) {
+    use std::collections::hash_map::Entry;
+    if let Entry::Vacant(entry) = inputs.entry(key.to_owned()) {
+        let input = cx.new(|cx| build(window, cx));
+        let event_key = key.to_owned();
+        let subscription = cx.subscribe_in(&input, window, move |this, _, ev, window, cx| {
+            on_event(this, ev, &event_key, window, cx)
+        });
+        subs.insert(sub_key.to_owned(), subscription);
+        entry.insert(input);
+    }
+}
+
+pub(super) fn title_row(text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .text_sm()
+        .font_semibold()
+        .text_color(theme.warning)
+        .child(Icon::new(IconName::TriangleAlert).small())
+        .child(div().flex_1().min_w_0().child(text.to_owned()))
+        .into_any_element()
+}
+
+/// 可滚动的等宽详情块（工具参数、决策预览等）。
+pub(super) fn scroll_block(
+    id: ElementId,
+    text: &str,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    div()
+        .id(id)
+        .max_h(px(140.))
+        .overflow_y_scroll()
+        .p_2()
+        .rounded(theme.radius)
+        .bg(theme.background)
+        .font_family(theme.mono_font_family.clone())
+        .text_size(theme.mono_font_size)
+        .text_color(theme.muted_foreground)
+        .child(scroll_clip(text))
+        .into_any_element()
+}
+
+fn scroll_clip(text: &str) -> String {
+    const MAX: usize = 4000;
+    let mut chars = text.char_indices();
+    let Some((cut, _)) = chars.nth(MAX) else {
+        return text.to_owned();
+    };
+    let total = MAX + 1 + chars.count();
+    format!("{}\n…（已截断，共 {total} 字符）", &text[..cut])
+}

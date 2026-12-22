@@ -53,7 +53,7 @@ impl Metrics {
             font,
             font_size,
             cell_w,
-            line_h: (font_size * 1.3).floor(),
+            line_h: (font_size * 1.3).floor().max(px(1.)),
         }
     }
 }
@@ -124,25 +124,37 @@ fn hsla(rgb: Rgb) -> Hsla {
 }
 
 /// 解析单元格里的颜色：优先取桌面端用 OSC 改过的值，其次主题默认，最后标准调色板。
-fn resolve(color: Color, colors: &Colors, palette: &Palette) -> Hsla {
+/// 返回颜色与该颜色本身是否已做过暗色衰减（避免与 `Flags::DIM` 叠加乘两次 0.66）。
+fn resolve(color: Color, colors: &Colors, palette: &Palette) -> (Hsla, bool) {
     match color {
         Color::Named(named) => match colors[named as usize] {
-            Some(rgb) => hsla(rgb),
+            Some(rgb) => (hsla(rgb), false),
             None => match named {
                 NamedColor::Foreground | NamedColor::Cursor | NamedColor::BrightForeground => {
-                    palette.fg
+                    (palette.fg, false)
                 }
-                NamedColor::DimForeground => palette.fg.opacity(0.66),
-                NamedColor::Background => palette.bg,
-                _ => ansi_rgb(named as u8).into(),
+                NamedColor::DimForeground => (palette.fg.opacity(0.66), true),
+                NamedColor::Background => (palette.bg, false),
+                NamedColor::DimBlack
+                | NamedColor::DimRed
+                | NamedColor::DimGreen
+                | NamedColor::DimYellow
+                | NamedColor::DimBlue
+                | NamedColor::DimMagenta
+                | NamedColor::DimCyan
+                | NamedColor::DimWhite => {
+                    let base_idx = (named as usize - NamedColor::DimBlack as usize) as u8;
+                    (Hsla::from(ansi_rgb(base_idx)).opacity(0.66), true)
+                }
+                _ => (ansi_rgb(named as u8).into(), false),
             },
         },
         // `NamedColor` 的 0–255 号位就是 256 色调色板的覆盖值。
         Color::Indexed(index) => match colors[index as usize] {
-            Some(rgb) => hsla(rgb),
-            None => indexed_rgb(index).into(),
+            Some(rgb) => (hsla(rgb), false),
+            None => (indexed_rgb(index).into(), false),
         },
-        Color::Spec(rgb) => hsla(rgb),
+        Color::Spec(rgb) => (hsla(rgb), false),
     }
 }
 
@@ -154,16 +166,21 @@ struct Style {
 
 fn style_of(cell: &Cell, base: &Font, colors: &Colors, palette: &Palette) -> Style {
     let flags = cell.flags;
-    let mut fg = resolve(cell.fg, colors, palette);
-    let mut bg = resolve(cell.bg, colors, palette);
+    let (mut fg, fg_dimmed) = resolve(cell.fg, colors, palette);
+    let (mut bg, _) = resolve(cell.bg, colors, palette);
     if flags.contains(Flags::INVERSE) {
         std::mem::swap(&mut fg, &mut bg);
     }
-    if flags.contains(Flags::DIM) {
+    if flags.contains(Flags::DIM) && !fg_dimmed {
         fg = fg.opacity(0.66);
     }
     let underline = flags
-        .intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE)
+        .intersects(
+            Flags::UNDERLINE
+                | Flags::DOUBLE_UNDERLINE
+                | Flags::DOTTED_UNDERLINE
+                | Flags::DASHED_UNDERLINE,
+        )
         .then(|| UnderlineStyle {
             thickness: px(1.),
             color: Some(fg),
@@ -235,16 +252,32 @@ fn collect_rows(vt: &Vt, base: &Font, colors: &Colors, palette: &Palette) -> Vec
             break;
         };
         let cell: &Cell = indexed.cell;
+        let has_decoration = cell.flags.intersects(
+            Flags::UNDERLINE
+                | Flags::DOUBLE_UNDERLINE
+                | Flags::UNDERCURL
+                | Flags::DOTTED_UNDERLINE
+                | Flags::DASHED_UNDERLINE
+                | Flags::STRIKEOUT,
+        );
+        let is_blank = cell.c == ' ' && cell.zerowidth().is_none() && !has_decoration;
+        let is_default_bg = cell.bg == Color::Named(NamedColor::Background)
+            && colors[NamedColor::Background as usize].is_none()
+            && !cell.flags.contains(Flags::INVERSE);
+        if is_blank && is_default_bg {
+            paint.backgrounds.push(None);
+            continue;
+        }
         let style = style_of(cell, base, colors, palette);
         paint
             .backgrounds
             .push((style.bg != palette.bg).then_some(style.bg));
-        // 宽字符右侧的占位格没有内容，也不参与绘制。
+        // 宽字符右侧的占位格与纯空白单元不产出文字段；带下划线/删除线的空格必须保留以免断线。
         if cell
             .flags
             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             || cell.flags.contains(Flags::HIDDEN)
-            || (cell.c == ' ' && cell.zerowidth().is_none())
+            || is_blank
         {
             continue;
         }

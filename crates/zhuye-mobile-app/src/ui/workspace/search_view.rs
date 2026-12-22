@@ -24,6 +24,7 @@ pub struct SearchView {
     query: Entity<InputState>,
     result: Option<FileSearchResult>,
     searching: bool,
+    request_id: u64,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -51,6 +52,7 @@ impl SearchView {
             query,
             result: None,
             searching: false,
+            request_id: 0,
             error: None,
             _subscriptions: vec![subscription],
         }
@@ -77,11 +79,14 @@ impl SearchView {
         let client = match self.app.read(cx).client(&self.peer_id) {
             Ok(client) => Arc::new(client),
             Err(e) => {
+                self.searching = false;
                 self.error = Some(e.to_string());
                 cx.notify();
                 return;
             }
         };
+        self.request_id = self.request_id.wrapping_add(1);
+        let req_id = self.request_id;
         self.searching = true;
         self.error = None;
         let workspace = self.workspace.clone();
@@ -90,7 +95,10 @@ impl SearchView {
             cx,
             &runtime,
             async move { client.search(&workspace, &text, Some(MAX_RESULTS)).await },
-            |this, result, cx| {
+            move |this, result, cx| {
+                if this.request_id != req_id {
+                    return;
+                }
                 this.searching = false;
                 match result {
                     Ok(result) => this.result = Some(result),
@@ -110,13 +118,13 @@ impl SearchView {
         self.search(cx);
     }
 
-    fn hit_row(&self, hit: &FileSearchHit, cx: &mut Context<Self>) -> AnyElement {
+    fn hit_row(&self, ix: usize, hit: &FileSearchHit, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let peer_id = self.peer_id.clone();
         let workspace = self.workspace.clone();
         let path = hit.path.clone();
         div()
-            .id(keyed("hit", format!("{}:{}", hit.path, hit.line)))
+            .id(keyed("hit", format!("{ix}:{}:{}", hit.path, hit.line)))
             .w_full()
             .flex()
             .flex_col()
@@ -210,7 +218,8 @@ impl Render for SearchView {
         let hits: Vec<AnyElement> = result
             .hits
             .iter()
-            .map(|hit| self.hit_row(hit, cx))
+            .enumerate()
+            .map(|(ix, hit)| self.hit_row(ix, hit, cx))
             .collect();
         body.child(
             div()

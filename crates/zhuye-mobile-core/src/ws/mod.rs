@@ -10,6 +10,7 @@ pub use pty::{PtyCommand, PtyEvent, PtyEvents, PtySender, PtyStream};
 pub use session::{
     SessionCommand, SessionEvents, SessionStream, SessionSubmitter, SessionTarget, StreamEvent,
 };
+pub(crate) use util::redact_query_token;
 
 #[cfg(test)]
 mod bind_tests;

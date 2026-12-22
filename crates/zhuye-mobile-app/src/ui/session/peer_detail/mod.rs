@@ -3,13 +3,13 @@
 //! 行为对齐 PWA 的 `refreshAll` / `loadHistory`：先取 bootstrap，再并行取实时会话与工作区，
 //! 默认选中桌面端当前工作区，然后按工作区拉历史会话。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 mod sections;
 
 use gpui::{App, Context, Entity, EventEmitter, Window, prelude::*};
-use gpui_kit::component::Sizable;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::{Disableable, Sizable, button::Button};
 use zhuye_mobile_core::{
     MobileError, PeerClient,
     protocol::{BootstrapInfo, LiveSessionSummary, SharedWorkspaceEntry, StatusInfo},
@@ -28,34 +28,67 @@ struct Loaded {
     bootstrap: Option<BootstrapInfo>,
     live: Vec<LiveSessionSummary>,
     workspaces: Vec<SharedWorkspaceEntry>,
+    warnings: Vec<String>,
 }
 
 async fn load(client: Arc<PeerClient>) -> Result<Loaded, MobileError> {
     // `/status` 不受「移动端 Web 控制端点」开关影响，作为可达性与能力的依据；
-    // 其余三项在桌面端关闭该开关时会 404，按「空」处理而不是让整页失败。
+    // 只有能力关闭（或 404）时才按「空」降级，其余错误收集到 warnings 告知用户。
     let status = client.status().await?;
-    let (bootstrap, live, workspaces) = futures::join!(
+    let (bootstrap_res, live_res, workspaces_res) = futures::join!(
         client.bootstrap(),
         client.live_sessions(),
         client.workspaces()
     );
+    let mut warnings = Vec::new();
+    let bootstrap = match bootstrap_res {
+        Ok(b) => Some(b),
+        Err(MobileError::Http { status: 404, .. }) if !status.mobile_web_enabled => None,
+        Err(e) if status.mobile_web_enabled => {
+            warnings.push(format!("桌面端摘要读取失败：{e}"));
+            None
+        }
+        Err(_) => None,
+    };
+    let live = match live_res {
+        Ok(v) => v,
+        Err(MobileError::Http { status: 404, .. }) if !status.mobile_web_enabled => Vec::new(),
+        Err(e) if status.mobile_web_enabled => {
+            warnings.push(format!("实时会话读取失败：{e}"));
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    };
+    let workspaces = match workspaces_res {
+        Ok(v) => v,
+        Err(MobileError::Http { status: 404, .. }) if !status.share_workspaces => Vec::new(),
+        Err(e) if status.share_workspaces => {
+            warnings.push(format!("工作区列表读取失败：{e}"));
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    };
     Ok(Loaded {
         status,
-        bootstrap: bootstrap.ok(),
-        live: live.unwrap_or_default(),
-        workspaces: workspaces.unwrap_or_default(),
+        bootstrap,
+        live,
+        workspaces,
+        warnings,
     })
 }
 
 pub struct PeerDetailView {
     app: Entity<AppState>,
     peer_id: String,
-    loaded: Option<Loaded>,
+    loaded: Option<Arc<Loaded>>,
     active_workspace: Option<String>,
     history: Vec<SessionInfo>,
     /// 服务端是否还有更多历史会话（上一批拉满 [`HISTORY_LIMIT`] 时认为可能有）。
     history_has_more: bool,
     history_loading: bool,
+    /// 请求代际号：防止切工作区、刷新、翻页间的旧响应覆盖新状态。
+    load_seq: u64,
+    history_seq: u64,
     error: Option<String>,
     loading: bool,
 }
@@ -75,6 +108,8 @@ impl PeerDetailView {
             history: Vec::new(),
             history_has_more: false,
             history_loading: false,
+            load_seq: 0,
+            history_seq: 0,
             error: None,
             loading: false,
         };
@@ -97,11 +132,16 @@ impl PeerDetailView {
                 return;
             }
         };
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
         self.loading = true;
         self.error = None;
         let runtime = self.app.read(cx).runtime.clone();
         let peer_id = self.peer_id.clone();
         spawn_io(cx, &runtime, load(client), move |this, result, cx| {
+            if this.load_seq != seq {
+                return;
+            }
             this.loading = false;
             match result {
                 Ok(loaded) => {
@@ -109,6 +149,11 @@ impl PeerDetailView {
                     let status = loaded.status.clone();
                     this.app
                         .update(cx, |app, cx| app.note_status(&peer_id, status, cx));
+                    if !loaded.warnings.is_empty() {
+                        let msg = loaded.warnings.join("；");
+                        this.app
+                            .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx));
+                    }
                     // 保持当前选择；没有或已失效时选桌面端当前工作区，其次第一个。
                     if !loaded
                         .workspaces
@@ -122,8 +167,15 @@ impl PeerDetailView {
                             .or(loaded.workspaces.first())
                             .map(|w| w.path.clone());
                     }
-                    this.loaded = Some(loaded);
-                    this.load_history(cx);
+                    this.loaded = Some(Arc::new(loaded));
+                    if this.active_workspace.is_some() {
+                        this.load_history(cx);
+                    } else {
+                        this.history_seq = this.history_seq.wrapping_add(1);
+                        this.history_loading = false;
+                        this.history.clear();
+                        this.history_has_more = false;
+                    }
                 }
                 Err(e) => this.error = Some(e.to_string()),
             }
@@ -137,6 +189,9 @@ impl PeerDetailView {
         let (Ok(client), Some(workspace)) = (self.client(cx), self.active_workspace.clone()) else {
             return;
         };
+        self.history_seq = self.history_seq.wrapping_add(1);
+        let seq = self.history_seq;
+        let expected_ws = workspace.clone();
         self.history_loading = true;
         self.history_has_more = false;
         let runtime = self.app.read(cx).runtime.clone();
@@ -148,7 +203,11 @@ impl PeerDetailView {
                     .sessions(Some(&workspace), Some(HISTORY_LIMIT), None)
                     .await
             },
-            |this, result, cx| {
+            move |this, result, cx| {
+                if this.history_seq != seq || this.active_workspace.as_deref() != Some(&expected_ws)
+                {
+                    return;
+                }
                 this.history_loading = false;
                 match result {
                     Ok(history) => {
@@ -170,9 +229,12 @@ impl PeerDetailView {
         let (Ok(client), Some(workspace)) = (self.client(cx), self.active_workspace.clone()) else {
             return;
         };
+        self.history_seq = self.history_seq.wrapping_add(1);
+        let seq = self.history_seq;
+        let expected_ws = workspace.clone();
         self.history_loading = true;
         let offset = self.history.len();
-        let known: Vec<zhuye_protocol::ThreadId> =
+        let known: HashSet<zhuye_protocol::ThreadId> =
             self.history.iter().map(|s| s.session_id).collect();
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
@@ -184,6 +246,10 @@ impl PeerDetailView {
                     .await
             },
             move |this, result, cx| {
+                if this.history_seq != seq || this.active_workspace.as_deref() != Some(&expected_ws)
+                {
+                    return;
+                }
                 this.history_loading = false;
                 match result {
                     Ok(batch) => {
@@ -253,21 +319,16 @@ impl Render for PeerDetailView {
         if self.loading && self.loaded.is_none() {
             page = page.child(loading_row("正在连接桌面端…", cx));
         }
-        let Some(loaded) = &self.loaded else {
+        let Some(loaded) = self.loaded.clone() else {
             return page;
-        };
-        // 渲染期间还要多次 `&mut self`（监听器），先把数据克隆出来，避免借用冲突。
-        let loaded = Loaded {
-            status: loaded.status.clone(),
-            bootstrap: loaded.bootstrap.clone(),
-            live: loaded.live.clone(),
-            workspaces: loaded.workspaces.clone(),
         };
         page.child(self.header(&loaded, cx))
             .child(
                 Button::new("peer-refresh")
                     .outline()
                     .small()
+                    .disabled(self.loading)
+                    .loading(self.loading)
                     .label(if self.loading {
                         "刷新中…"
                     } else {

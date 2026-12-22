@@ -44,7 +44,9 @@ xcode-select -p >/dev/null 2>&1 || die "没有可用的 Xcode：从 App Store �
 xcrun --sdk "$XCODE_SDK" --show-sdk-path >/dev/null 2>&1 || die "找不到 $XCODE_SDK SDK，请确认 Xcode 已完整安装。"
 
 step "iOS —— $PROFILE —— $IOS_KIND —— $RUST_TARGET"
-rustup target add "$RUST_TARGET" >/dev/null 2>&1 || true
+if ! rustup target list --installed 2>/dev/null | grep -qx "$RUST_TARGET"; then
+    rustup target add "$RUST_TARGET"
+fi
 
 if $DO_CLEAN; then
     info "清理产物…"
@@ -53,7 +55,7 @@ if $DO_CLEAN; then
 fi
 
 step "编译 Rust 静态库（${RUST_TARGET}）"
-(cd "$REPO_ROOT" && cargo build --lib -p "$APP_CRATE" --target "$RUST_TARGET" $([ "$PROFILE" = release ] && echo --release || true))
+(cd "$REPO_ROOT" && cargo build --locked --lib -p "$APP_CRATE" --target "$RUST_TARGET" $([ "$PROFILE" = release ] && echo --release || true))
 
 step "生成 Xcode 工程（XcodeGen）"
 # 模拟器架构随本机变化：通过环境变量交给 project.yml（XcodeGen 生成时展开）。
@@ -107,11 +109,15 @@ if [ "$IOS_KIND" = simulator ]; then
 else
     require_cmd xcrun "Xcode 自带 devicectl；请安装 Xcode 15+"
     device_udid="$(xcodebuild -project "$PROJECT" -scheme ZhuYeMobile -showdestinations 2>/dev/null \
-    | grep "platform:iOS," | grep -v -e Simulator -e placeholder | head -1 | sed -E 's/.*id:([^,}]+).*/\1/' | tr -d '[:space:]' || true)"
-[ -n "$device_udid" ] || die "没有连接的 iPhone：用 USB 连接、解锁并信任后再试，或改用 --simulator。"
-xcrun devicectl device install app --device "$device_udid" "$APP_PATH" \
-    || die "安装到真机失败：确认 project.yml 里的 DEVELOPMENT_TEAM 是你的开发者团队。"
-xcrun devicectl device process launch --device "$device_udid" "$APP_ID" || true
+        | grep "platform:iOS," | grep -v -e Simulator -e placeholder | head -1 | sed -E 's/.*id:([^,}]+).*/\1/' | tr -d '[:space:]' || true)"
+    [ -n "$device_udid" ] || die "没有连接的 iPhone：用 USB 连接、解锁并信任后再试，或改用 --simulator。"
+    xcrun devicectl device install app --device "$device_udid" "$APP_PATH" \
+        || die "安装到真机失败：确认 DEVELOPMENT_TEAM 是你的开发者团队。"
+    xcrun devicectl device process launch --device "$device_udid" "$APP_ID" || true
 fi
 echo
-info "日志：xcrun simctl spawn booted log stream --predicate 'process == \"ZhuYeMobile\"'"
+if [ "$IOS_KIND" = simulator ]; then
+    info "日志：xcrun simctl spawn booted log stream --predicate 'process == \"ZhuYeMobile\"'"
+else
+    info "日志：打开 Xcode → Window → Devices and Simulators → Open Console 过滤 ZhuYeMobile"
+fi

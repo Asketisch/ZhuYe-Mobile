@@ -57,7 +57,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
         let string = url.absoluteString as NSString
-        gpui_ios_handle_open_url(Unmanaged.passUnretained(string).toOpaque())
+        withExtendedLifetime(string) {
+            gpui_ios_handle_open_url(Unmanaged.passUnretained(string).toOpaque())
+        }
         return true
     }
 }
@@ -111,12 +113,20 @@ final class GPUITextView: UIView {
     func setFrameWaker(onDemand: @escaping @convention(c) (UnsafeMutableRawPointer?) -> Void, context: UnsafeMutableRawPointer) {
         gpui_ios_set_frame_waker(gpuiWindow, onDemand, context)
     }
+    /// 清除帧唤醒回调，避免持有已释放的控制器指针。
+    func clearFrameWaker() {
+        gpui_ios_set_frame_waker(gpuiWindow, nil, nil)
+    }
 }
 
 /// 根视图控制器：铺开 GPUI 视图，并用 CADisplayLink 驱动帧。
 final class MainController: UIViewController {
     private var gpuiView: GPUITextView!
     private var displayLink: CADisplayLink?
+
+    deinit {
+        gpuiView?.clearFrameWaker()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()

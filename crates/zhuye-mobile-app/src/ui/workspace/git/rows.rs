@@ -8,7 +8,7 @@ use zhuye_mobile_core::protocol::{GitLogEntry, GitStatusEntry};
 use super::GitView;
 use crate::ui::keyed;
 use crate::ui::workspace::diff::{
-    DiffLineKind, FileDiff, StatusTone, section_for, status_code, status_tone,
+    DiffLineKind, FileDiff, StatusTone, sections_for, status_code, status_tone,
 };
 use crate::ui::{pill, relative_time};
 
@@ -66,6 +66,7 @@ pub(super) fn branch_card(view: &GitView, cx: &mut Context<GitView>) -> AnyEleme
 pub(super) fn entry_row(
     view: &GitView,
     entry: &GitStatusEntry,
+    writable: bool,
     cx: &mut Context<GitView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -76,16 +77,17 @@ pub(super) fn entry_row(
         StatusTone::Deleted | StatusTone::Conflict => theme.danger,
         StatusTone::Renamed | StatusTone::Untracked => theme.info,
     };
-    let diff = view
+    let diffs = view
         .loaded
         .as_ref()
-        .and_then(|loaded| section_for(&loaded.diffs, &entry.path));
+        .map(|loaded| sections_for(&loaded.diffs, &entry.path))
+        .unwrap_or_default();
+    let has_diff = !diffs.is_empty();
     let expanded = view.expanded.contains(&entry.path);
     let title = match entry.old_path.as_deref() {
         Some(old) if !old.is_empty() => format!("{old} → {}", entry.path),
         _ => entry.path.clone(),
     };
-    // 上游目前不统计行数（恒为 0），为 0 时不显示，与 PWA 一致。
     let stat = match (entry.added, entry.removed) {
         (0, 0) => None,
         (added, removed) => Some(format!("+{added} −{removed}")),
@@ -125,7 +127,7 @@ pub(super) fn entry_row(
                                 .text_color(theme.muted_foreground)
                                 .child(stat)
                         }))
-                        .when(diff.is_some(), |d| {
+                        .when(has_diff, |d| {
                             d.child(
                                 Icon::new(if expanded {
                                     IconName::ChevronDown
@@ -137,7 +139,7 @@ pub(super) fn entry_row(
                             )
                         }),
                 )
-                .when(view.writable, |d| {
+                .when(writable, |d| {
                     d.child(
                         Button::new(keyed("git-stage", stage_path.clone()))
                             .ghost()
@@ -151,30 +153,32 @@ pub(super) fn entry_row(
                 }),
         )
         .when(expanded, |d| {
-            d.child(match diff {
-                Some(diff) => diff_panel(diff, &theme),
-                None => div()
+            d.child(if has_diff {
+                diff_panel(&entry.path, &diffs, &theme)
+            } else {
+                div()
                     .ml_6()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child("桌面端没有返回这个文件的改动内容")
-                    .into_any_element(),
+                    .into_any_element()
             })
         })
         .into_any_element()
 }
 
-/// 按文件着色显示 diff：只显示上下文与增删行，文件级元信息不再重复。
-fn diff_panel(section: &FileDiff, theme: &Theme) -> AnyElement {
-    let lines: Vec<AnyElement> = section
-        .lines
+/// 按文件着色显示 diff：保留增删、上下文、块头及说明行，支持横向滚动避免窄屏挤压。
+fn diff_panel(path: &str, sections: &[&FileDiff], theme: &Theme) -> AnyElement {
+    let lines: Vec<AnyElement> = sections
         .iter()
+        .flat_map(|section| section.lines.iter())
         .filter(|line| line.kind != DiffLineKind::Meta)
         .map(|line| {
             let (marker, color, tint) = match line.kind {
                 DiffLineKind::Add => ("+", theme.success, Some(theme.success)),
                 DiffLineKind::Remove => ("-", theme.danger, Some(theme.danger)),
                 DiffLineKind::Hunk => ("@@", theme.info, None),
+                DiffLineKind::Note => ("·", theme.muted_foreground, None),
                 DiffLineKind::Context => ("", theme.foreground, None),
                 DiffLineKind::Meta => ("", theme.muted_foreground, None),
             };
@@ -186,8 +190,8 @@ fn diff_panel(section: &FileDiff, theme: &Theme) -> AnyElement {
                 .child(div().flex_none().w_5().text_color(color).child(marker))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .flex_none()
+                        .whitespace_nowrap()
                         .text_color(color)
                         .child(line.text.clone()),
                 )
@@ -195,7 +199,8 @@ fn diff_panel(section: &FileDiff, theme: &Theme) -> AnyElement {
         })
         .collect();
     div()
-        .ml_6()
+        .id(keyed("git-diff", path.to_owned()))
+        .ml_4()
         .p_2()
         .rounded(theme.radius)
         .border_1()
@@ -203,6 +208,7 @@ fn diff_panel(section: &FileDiff, theme: &Theme) -> AnyElement {
         .bg(theme.background)
         .font_family(theme.mono_font_family.clone())
         .text_size(theme.mono_font_size)
+        .overflow_x_scroll()
         .flex()
         .flex_col()
         .children(lines)

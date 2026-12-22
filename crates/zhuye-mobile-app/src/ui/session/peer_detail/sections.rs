@@ -130,7 +130,7 @@ impl PeerDetailView {
 
     pub(super) fn tools(&self, loaded: &Loaded, cx: &mut Context<Self>) -> AnyElement {
         let status = &loaded.status;
-        // 终端需要桌面端同时开启工作区共享与远程写入（上游 `handle_ws_pty`）。
+        // 终端与新建会话均需桌面端同时开启工作区共享与远程写入（上游 `ws_bridge.rs`）。
         let can_terminal = status.share_workspaces && status.allow_remote_write;
         div()
             .w_full()
@@ -144,6 +144,7 @@ impl PeerDetailView {
                     .w_full()
                     .icon(IconName::Plus)
                     .label("新建会话")
+                    .disabled(!can_terminal)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.push_tool(
                             |peer_id, workspace| Route::Chat {
@@ -158,6 +159,7 @@ impl PeerDetailView {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .gap_2()
                     .child(tool_button(
                         "files",
@@ -234,8 +236,12 @@ impl PeerDetailView {
                         theme.warning,
                     ));
                 }
-                let sub = format!("{} · {}", session.model, session.workspace);
-                let readonly = session.readonly;
+                let sub = if session.model.is_empty() {
+                    session.workspace.clone()
+                } else {
+                    format!("{} · {}", session.model, session.workspace)
+                };
+                let readonly = session.readonly || session.slot == "remote";
                 session_row(
                     keyed("live", session_id.clone()),
                     title.clone().unwrap_or_else(|| session_id.clone()),
@@ -259,7 +265,7 @@ impl PeerDetailView {
     }
 
     pub(super) fn history_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.history_loading {
+        if self.history_loading && self.history.is_empty() {
             return loading_row("正在读取历史会话…", cx);
         }
         if self.history.is_empty() {
@@ -267,6 +273,7 @@ impl PeerDetailView {
         }
         let theme = cx.theme().clone();
         let has_more = self.history_has_more;
+        let loading_more = self.history_loading;
         div()
             .w_full()
             .flex()
@@ -280,12 +287,20 @@ impl PeerDetailView {
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| short_id(&session_id));
                 let started = session.started_at.timestamp();
-                let sub = format!(
-                    "{} · {} 条消息 · {}",
-                    session.model,
-                    session.message_count,
-                    relative_time(started)
-                );
+                let sub = if session.model.is_empty() {
+                    format!(
+                        "{} 条消息 · {}",
+                        session.message_count,
+                        relative_time(started)
+                    )
+                } else {
+                    format!(
+                        "{} · {} 条消息 · {}",
+                        session.model,
+                        session.message_count,
+                        relative_time(started)
+                    )
+                };
                 let workspace = self.active_workspace.clone();
                 let display_title = session.title.clone().filter(|t| !t.is_empty());
                 session_row(
@@ -312,7 +327,13 @@ impl PeerDetailView {
                     Button::new("history-more")
                         .outline()
                         .small()
-                        .label("加载更多历史会话")
+                        .disabled(loading_more)
+                        .loading(loading_more)
+                        .label(if loading_more {
+                            "加载中…"
+                        } else {
+                            "加载更多历史会话"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.load_history_more(cx))),
                 )
             })

@@ -84,6 +84,10 @@ async fn serve(stream: TcpStream) {
             length = value.parse().unwrap_or(0);
         }
     }
+    const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+    if length > MAX_BODY_BYTES {
+        return;
+    }
     let mut body = vec![0u8; length];
     if reader.read_exact(&mut body).await.is_err() {
         return;
@@ -96,7 +100,7 @@ async fn serve(stream: TcpStream) {
         let Ok(ws) = tokio_tungstenite::accept_async(Prefixed::new(reader, replay)).await else {
             return;
         };
-        eprintln!("WS {target}");
+        eprintln!("WS {path}");
         if path == "/v1/ws/pty" {
             pty_ws(ws).await;
         } else {
@@ -120,8 +124,10 @@ async fn http_route(stream: &mut BufReader<TcpStream>, method: &str, target: &st
         ("GET", path)
             if path.starts_with("/mobile/api/sessions/") && path.ends_with("/snapshot") =>
         {
-            let id = path.trim_start_matches("/mobile/api/sessions/");
-            (200, snapshot(id.trim_end_matches("/snapshot")))
+            let id = path
+                .strip_prefix("/mobile/api/sessions/")
+                .unwrap_or_default();
+            (200, snapshot(id.strip_suffix("/snapshot").unwrap_or(id)))
         }
         ("POST", "/v1/fs/list") => (200, fs_list(&body)),
         ("POST", "/v1/fs/read") => (200, fs_read(&body)),

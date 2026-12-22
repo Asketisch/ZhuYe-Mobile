@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Context, Entity, EventEmitter, ScrollEvent, Subscription, Window, prelude::*};
+use gpui::{Context, Entity, EventEmitter, ScrollEvent, Subscription, Task, Window, prelude::*};
 use gpui_kit::component::input::{InputEvent, InputState};
 use zhuye_mobile_core::ws::{PtyEvent, PtySender, PtyStream};
 
@@ -38,6 +38,13 @@ pub struct TerminalView {
     pub(super) link: Link,
     pub(super) metrics: super::term_render::Metrics,
     pub(super) input: Entity<InputState>,
+    /// 连接代际号：重连时递增，防止旧连接的 `Closed`/`Error` 误杀新会话。
+    conn_gen: u64,
+    /// 当前事件接收任务；重连替换或销毁视图时自动取消。
+    _event_task: Option<Task<()>>,
+    /// 亚行滚动像素累加器，保证慢速触摸/触控板滚动也能累计触发翻行。
+    scroll_accum_y: f32,
+    last_alt_screen: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -66,6 +73,10 @@ impl TerminalView {
             link: Link::Connecting,
             metrics: super::term_render::Metrics::measure(cx),
             input,
+            conn_gen: 0,
+            _event_task: None,
+            scroll_accum_y: 0.0,
+            last_alt_screen: false,
             _subscriptions: vec![subscription],
         };
         this.connect(cx);
@@ -85,32 +96,41 @@ impl TerminalView {
                 return;
             }
         };
+        self.conn_gen = self.conn_gen.wrapping_add(1);
+        let generation = self.conn_gen;
         self.link = Link::Connecting;
+        // 使用当前 VT 尺寸（重连时已是手机适配后的行列数，而非固定 80×24）。
+        let size = self.vt.borrow().size();
         let runtime = self.app.read(cx).runtime.clone();
         let stream = PtyStream::connect(
             &runtime,
             client,
             &self.workspace,
-            INITIAL_SIZE.cols as u16,
-            INITIAL_SIZE.rows as u16,
+            size.cols as u16,
+            size.rows as u16,
         );
         let (sender, mut events) = stream.into_parts();
         *self.sender.borrow_mut() = Some(sender);
-        cx.spawn(async move |this, cx| {
+        self._event_task = Some(cx.spawn(async move |this, cx| {
             while let Some(ev) = events.recv().await {
-                if this.update(cx, |view, cx| view.on_event(ev, cx)).is_err() {
+                let keep = this.update(cx, |view, cx| {
+                    if view.conn_gen != generation {
+                        return false;
+                    }
+                    view.on_event(ev, cx);
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn on_event(&mut self, ev: PtyEvent, cx: &mut Context<Self>) {
-        // 退出与出错后流任务也会收尾，这里只在没有别的原因时补一句说明。
-        let already_ended =
-            matches!(self.link, Link::Closed(_)) && self.link != Link::Closed("已断开".into());
+        // 退出、出错或已断开后流任务都会收尾，这里只在尚未结束时补一句说明。
+        let already_ended = matches!(self.link, Link::Closed(_));
         match ev {
             PtyEvent::Output(text) => {
                 self.link = Link::Open;
@@ -150,12 +170,9 @@ impl TerminalView {
         }
     }
 
-    /// 把输入栏的一行加上回车发给桌面端的 shell，然后清空输入栏。
+    /// 把输入栏的一行加上回车发给桌面端的 shell，然后清空输入栏；空输入直接发送裸回车。
     pub(super) fn send_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim_end().to_owned();
-        if text.is_empty() {
-            return;
-        }
+        let text = self.input.read(cx).value().to_string();
         let mut bytes = text.into_bytes();
         bytes.push(b'\r');
         if self.send_raw(&bytes, cx) {
@@ -191,20 +208,28 @@ impl TerminalView {
     }
 
     /// 滚轮 / 触摸滚动：普通屏幕翻回滚缓冲；全屏应用里换成方向键交给应用自己处理。
+    /// GPUI 约定 `delta.y > 0` 表示内容下移（看更早的历史），与 `alacritty_terminal` 正值上翻同号。
     pub(super) fn on_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let alt_screen = self.vt.borrow().alt_screen();
+        if alt_screen != self.last_alt_screen {
+            self.last_alt_screen = alt_screen;
+            self.scroll_accum_y = 0.0;
+        }
         let delta = ev.delta.pixel_delta(self.metrics.line_h);
-        let lines = (-delta.y / self.metrics.line_h).round() as i32;
+        let line_h = f32::from(self.metrics.line_h).max(1.0);
+        self.scroll_accum_y += f32::from(delta.y);
+        let lines = (self.scroll_accum_y / line_h).trunc() as i32;
         if lines == 0 {
             return;
         }
-        let alt_screen = self.vt.borrow().alt_screen();
+        self.scroll_accum_y -= lines as f32 * line_h;
         if alt_screen {
-            let key = match (self.vt.borrow().app_cursor(), lines > 0) {
-                (true, true) => &b"\x1bOA"[..],
-                (true, false) => &b"\x1bOB"[..],
-                (false, true) => &b"\x1b[A"[..],
-                (false, false) => &b"\x1b[B"[..],
+            let dir = if lines > 0 {
+                super::input_bar::ArrowDir::Up
+            } else {
+                super::input_bar::ArrowDir::Down
             };
+            let key = dir.sequence(self.vt.borrow().app_cursor());
             // 一次手势最多翻 6 行，避免惯性滚动把应用刷过头。
             for _ in 0..lines.unsigned_abs().min(6) {
                 if !self.send_raw(key, cx) {
@@ -236,21 +261,16 @@ impl TerminalView {
                 return;
             }
             Key::Raw(bytes) => bytes.to_vec(),
-            Key::Arrow(seq) => {
-                // `CSI A` → `SS3 A`：应用光标模式下方向键用 `\x1bO` 前缀。
-                if self.vt.borrow().app_cursor() {
-                    vec![0x1b, b'O', seq[2]]
-                } else {
-                    seq.to_vec()
-                }
-            }
+            Key::Arrow(dir) => dir.sequence(self.vt.borrow().app_cursor()).to_vec(),
         };
         self.send_raw(&bytes, cx);
         cx.notify();
     }
 
     pub(super) fn reconnect(&mut self, cx: &mut Context<Self>) {
-        self.vt.borrow_mut().clear_screen();
+        self.vt.borrow_mut().reset();
+        self.scroll_accum_y = 0.0;
+        self.last_alt_screen = false;
         self.connect(cx);
     }
 }

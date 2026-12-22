@@ -32,6 +32,8 @@ pub struct AddPeerView {
     link_error: Option<String>,
     report: Option<Report>,
     testing: bool,
+    /// 测试连接请求代际号：输入变动或再次点击时递增，丢弃过期结果。
+    probe_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,6 +72,9 @@ impl AddPeerView {
             cx.subscribe_in(&manual_token, window, |this, _, ev, window, cx| {
                 this.on_input_event(ev, window, cx)
             }),
+            cx.subscribe_in(&label, window, |this, _, ev, window, cx| {
+                this.on_label_event(ev, window, cx)
+            }),
         ];
         let mut this = Self {
             app,
@@ -81,6 +86,7 @@ impl AddPeerView {
             link_error: None,
             report: None,
             testing: false,
+            probe_seq: 0,
             _subscriptions: subscriptions,
         };
         this.reparse(cx);
@@ -96,26 +102,41 @@ impl AddPeerView {
         }
     }
 
+    fn on_label_event(&mut self, ev: &InputEvent, _: &mut Window, _: &mut Context<Self>) {
+        match ev {
+            InputEvent::Focus => platform::show_keyboard(),
+            InputEvent::Blur => platform::hide_keyboard(),
+            InputEvent::Change | InputEvent::PressEnter { .. } => {}
+        }
+    }
+
     /// 根据当前输入重新解析：链接优先；没有链接时用「地址 + 口令」手动表单。
     fn reparse(&mut self, cx: &mut Context<Self>) {
         let link_text = self.link.read(cx).value().trim().to_owned();
         let addr = self.manual_addr.read(cx).value().trim().to_owned();
         let token = self.manual_token.read(cx).value().trim().to_owned();
-        let parsed = if !link_text.is_empty() {
-            parse_pairing_input(&link_text).ok()
+        let (parsed, err_msg) = if !link_text.is_empty() {
+            match parse_pairing_input(&link_text) {
+                Ok(draft) => (Some(draft), None),
+                Err(e) => (None, Some(e.to_string())),
+            }
         } else if !addr.is_empty() {
-            parse_pairing_input(&addr).ok().map(|mut draft| {
-                if !token.is_empty() {
-                    draft.auth_token = Some(token);
+            match parse_pairing_input(&addr) {
+                Ok(mut draft) => {
+                    if !token.is_empty() {
+                        draft.auth_token = Some(token);
+                    }
+                    (Some(draft), None)
                 }
-                draft
-            })
+                Err(e) => (None, Some(e.to_string())),
+            }
         } else {
-            None
+            (None, None)
         };
-        self.link_error = (!link_text.is_empty() && parsed.is_none())
-            .then(|| "无法识别这个链接：应形如 http://主机:端口/mobile?token=…".to_string());
-        // 任何修改都让上次的测试结果失效。
+        self.link_error = err_msg;
+        // 任何修改都让上次的测试结果与在途探测失效。
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        self.testing = false;
         self.report = None;
         self.draft = parsed;
         cx.notify();
@@ -126,6 +147,8 @@ impl AddPeerView {
             Some(text) => {
                 self.link
                     .update(cx, |state, cx| state.set_value(text, window, cx));
+                // `InputBaseState::set_value` 不发 InputEvent::Change，需显式重新解析。
+                self.reparse(cx);
             }
             None => self.app.update(cx, |app, cx| {
                 app.toast(ToastLevel::Info, "剪贴板里没有文本", cx)
@@ -138,6 +161,8 @@ impl AddPeerView {
         let Some(draft) = self.draft.clone() else {
             return;
         };
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        let seq = self.probe_seq;
         match PeerClient::with_endpoint(&draft.base_url, draft.auth_token.as_deref()) {
             Err(e) => self.report = Some(Err(e.to_string())),
             Ok(client) => {
@@ -147,7 +172,10 @@ impl AddPeerView {
                     cx,
                     &runtime,
                     async move { client.probe().await },
-                    |this, result, cx| {
+                    move |this, result, cx| {
+                        if this.probe_seq != seq {
+                            return;
+                        }
                         this.testing = false;
                         this.report = Some(result.map_err(|e| e.to_string()));
                         cx.notify();
@@ -183,8 +211,13 @@ impl AddPeerView {
         let peer_id = peer.id.clone();
         let saved = self.app.update(cx, |app, cx| {
             let result = app.upsert_peer(peer, cx);
-            if let (Ok(()), Some(status)) = (&result, status) {
-                app.note_status(&peer_id, status, cx);
+            if result.is_ok() {
+                match status {
+                    Some(status) => app.note_status(&peer_id, status, cx),
+                    None => {
+                        app.status.remove(&peer_id);
+                    }
+                }
             }
             result
         });

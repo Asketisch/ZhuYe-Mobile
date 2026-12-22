@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.workflow }}-${{ github.ref }}
@@ -61,9 +61,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo_ver="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version = /{print; exit}' Cargo.toml | cut -d'"' -f2)"
+          gradle_ver="$(grep -E 'versionName\s*=' platform/android/gradle/app/build.gradle.kts | head -1 | cut -d'"' -f2)"
           tag_ver="${GITHUB_REF_NAME#v}"
-          if [ "$tag_ver" != "$cargo_ver" ]; then
-            echo "FAIL: tag v${tag_ver} != Cargo.toml ${cargo_ver}" >&2
+          if [ "$tag_ver" != "$cargo_ver" ] || [ "$tag_ver" != "$gradle_ver" ]; then
+            echo "FAIL: tag v${tag_ver} != Cargo.toml (${cargo_ver}) / build.gradle.kts (${gradle_ver})" >&2
             exit 1
           fi
 
@@ -110,9 +111,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo_ver="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version = /{print; exit}' Cargo.toml | cut -d'"' -f2)"
+          plist_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' platform/ios/Info.plist)"
           tag_ver="${GITHUB_REF_NAME#v}"
-          if [ "$tag_ver" != "$cargo_ver" ]; then
-            echo "FAIL: tag v${tag_ver} != Cargo.toml ${cargo_ver}" >&2
+          if [ "$tag_ver" != "$cargo_ver" ] || [ "$tag_ver" != "$plist_ver" ]; then
+            echo "FAIL: tag v${tag_ver} != Cargo.toml (${cargo_ver}) / Info.plist (${plist_ver})" >&2
             exit 1
           fi
 
@@ -143,6 +145,8 @@ jobs:
     name: verify release bundle
     needs: [android, ios]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4

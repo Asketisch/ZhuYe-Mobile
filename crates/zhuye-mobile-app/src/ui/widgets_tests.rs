@@ -27,9 +27,10 @@ fn relative_time_buckets() {
     assert_eq!(relative_time(now - 5 * 60), "5 分钟前");
     assert_eq!(relative_time(now - 3 * 3600), "3 小时前");
     assert_eq!(relative_time(now - 2 * 86_400), "2 天前");
-    // 一周以前与未来时间都退回日期。
+    // 一周以前与未来时间都退回日期；极端值不溢出。
     assert!(relative_time(now - 30 * 86_400).starts_with("20"));
     assert!(relative_time(now + 86_400).starts_with("20"));
+    assert!(relative_time(i64::MIN).contains('-'));
 }
 
 #[test]

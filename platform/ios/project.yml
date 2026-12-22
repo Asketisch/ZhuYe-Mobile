@@ -11,6 +11,7 @@
 name: ZhuYeMobile
 options:
   bundleIdPrefix: com.asketisch
+  developmentRegion: zh_CN
   deploymentTarget:
     iOS: "16.0"
   xcodeVersion: "16.0"
@@ -86,10 +87,10 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(PROJECT_DIR)"
         ARCHS: "${ZHUYE_ARCHS}"
-        VALID_ARCHS: "${ZHUYE_ARCHS}"
         ONLY_ACTIVE_ARCH: YES
-        # Rust 静态库按 target/<三元组>/<配置>/ 存放（Debug → debug，Release → release）。
-        ZHUYE_STATIC_LIB: "$(PROJECT_DIR)/../../target/${ZHUYE_RUST_TARGET}/$(CONFIGURATION:lower)/libzhuye_mobile_app.a"
+        # Rust 静态库按 SDK 与配置动态选取（Debug → debug，Release → release），避免在 Xcode 中切换真机/模拟器时链错库。
+        "ZHUYE_STATIC_LIB[sdk=iphoneos*]": "$(PROJECT_DIR)/../../target/aarch64-apple-ios/$(CONFIGURATION:lower)/libzhuye_mobile_app.a"
+        "ZHUYE_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../../target/${ZHUYE_RUST_TARGET}/$(CONFIGURATION:lower)/libzhuye_mobile_app.a"
       configs:
         Debug:
           GCC_OPTIMIZATION_LEVEL: "0"

@@ -86,7 +86,7 @@ pub(crate) async fn session_ws(ws: Ws, query: HashMap<String, String>) {
                 json!({"type": "context_compacted", "strategy": "llm_summarize", "removed_messages": 12, "before_tokens": 9000, "after_tokens": 3200}),
             ),
             "rename_session" => send(
-                json!({"type": "session_title_updated", "session_id": query.get("session_id").cloned().unwrap_or_default(), "title": op["title"], "source": "user"}),
+                json!({"type": "session_title_updated", "session_id": session_id, "title": op["title"], "source": "user"}),
             ),
             "set_permission_mode" => {
                 send(json!({"type": "permission_mode_changed", "from": "prompt", "to": op["mode"]}))

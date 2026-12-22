@@ -54,6 +54,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.writable {
+            return;
+        }
         let text = self.composer.read(cx).value().trim().to_owned();
         if text.is_empty() {
             return;
@@ -69,6 +72,7 @@ impl ChatView {
         }
         // 立即上屏（与 PWA 一致），并记住提交 id 以去重桌面端的回显。
         self.model.note_user_input(&text, steer, &sub.id);
+        self.note_local_content_change();
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.sync_rows(before, cx);
@@ -157,6 +161,7 @@ impl ChatView {
             .px_2()
             .py_1()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .children(running.then(|| {
@@ -261,7 +266,12 @@ impl ChatView {
 
     /// 重命名会话：对话框里输入新标题后发送 `rename_session`。
     pub(super) fn rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.header_title();
+        let current = self
+            .model
+            .title
+            .clone()
+            .or_else(|| self.target.title().map(str::to_owned))
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("新的会话标题");
             if !current.is_empty() {
@@ -270,6 +280,20 @@ impl ChatView {
             state
         });
         let view = cx.weak_entity();
+        let sub_view = view.clone();
+        let sub = cx.subscribe_in(&input, window, move |_, input, ev, window, cx| match ev {
+            InputEvent::Focus => platform::show_keyboard(),
+            InputEvent::Blur => platform::hide_keyboard(),
+            InputEvent::PressEnter { .. } => {
+                let title = input.read(cx).value().trim().to_owned();
+                if !title.is_empty() {
+                    let _ = sub_view.update(cx, |view, cx| view.rename(title, cx));
+                }
+                window.close_dialog(cx);
+            }
+            InputEvent::Change => {}
+        });
+        self.dialog_sub = Some(sub);
         window.open_dialog(cx, move |dialog, _, _| {
             let input = input.clone();
             let view = view.clone();

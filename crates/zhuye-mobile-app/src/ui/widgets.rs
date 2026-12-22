@@ -91,7 +91,7 @@ pub fn empty_hint(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(IconName::Inbox).large())
-        .child(div().child(text.into()))
+        .child(div().px_4().text_center().child(text.into()))
         .into_any_element()
 }
 
@@ -143,7 +143,9 @@ pub fn relative_time(unix_secs: i64) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let diff = now - unix_secs;
+    let Some(diff) = now.checked_sub(unix_secs) else {
+        return civil_date(unix_secs);
+    };
     if diff < 0 {
         return civil_date(unix_secs);
     }

@@ -60,7 +60,7 @@ scripts/bootstrap-env.sh
 ```
 
 This adds the iOS/Android rustup targets and installs `cargo-ndk`, `xcodegen`, Temurin JDK 17, and the Android SDK
-(cmdline-tools, `platform-tools`, `platforms;android-34`, `build-tools;34.0.0`, `ndk;27.3.13750724`, emulator and a
+(cmdline-tools, `platform-tools`, `platforms;android-34`, `build-tools;34.0.0`, `build-tools;36.0.0`, `ndk;27.3.13750724`, emulator and a
 system image). It is idempotent; pass `--with-android`, `--with-jdk` or `--with-xcodegen` to install a single piece.
 
 ### Desktop preview (no simulator needed; development only — no macOS release)
@@ -80,7 +80,7 @@ Seed variables (desktop only): `ZHUYE_MOBILE_PEER`, `ZHUYE_MOBILE_OPEN`, `ZHUYE_
 ### Android
 
 ```bash
-scripts/build-android.sh --emulator --screenshot /tmp/android.png   # x86_64, install & launch on an emulator
+scripts/build-android.sh --emulator --screenshot /tmp/android.png   # auto-detect emulator ABI (arm64-v8a / x86_64) & launch
 scripts/build-android.sh                                           # arm64-v8a, install & launch on a USB device
 scripts/build-android.sh --release --no-run                        # build the release APK only
 ```

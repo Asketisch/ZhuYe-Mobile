@@ -76,7 +76,7 @@
 
 ### 界面结构（`ui/`）
 
-- `shell.rs`：屏幕栈 + 顶栏 + 轻提示 + 深链分发。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（切到文件页时聊天流继续收事件）。
+- `shell/`：屏幕栈 + 顶栏 + 轻提示 + 深链分发（`mod.rs`、`screen.rs`、`toast.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（切到文件页时聊天流继续收事件）。
   屏幕不互相持有，发 `Nav` 事件给壳，由壳构造下一屏。
 - `widgets.rs`：小部件与配色（胶囊、按钮、分区标题、加载/错误态）；`diff.rs` 负责 porcelain 代码 → 色调映射与 git diff 头解析。
 - `peers/`：`peers_view`（设备列表、卡片、测试连接结果）、`add_peer`（粘贴链接自动解析 / 手动表单、测试连接、保存）。
@@ -111,16 +111,16 @@
 - `project.yml`（XcodeGen）：静态链接 `target/<ZHUYE_RUST_TARGET>/<debug|release>/libzhuye_mobile_app.a`
   （`-force_load` + `-ObjC` + 框架列表，关闭 `ENABLE_DEBUG_DYLIB`、`DEAD_CODE_STRIPPING`），`ARCHS`/`VALID_ARCHS` 由
   `ZHUYE_ARCHS` 注入，生成共享 scheme `ZhuYeMobile`。
-- `Info.plist`：ATS 放开明文（`NSAllowsArbitraryLoads` + `NSAllowsLocalNetworking`，仅针对 remote-connect 的明文 HTTP/WS，
+- `Info.plist`：ATS 放开明文（`NSAllowsArbitraryLoads`，不并设会导致其失效的 `NSAllowsLocalNetworking`；仅针对 remote-connect 的明文 HTTP/WS，
   应用内 HTTPS 仍由 rustls 校验）、`NSLocalNetworkUsageDescription`、`CADisableMinimumFrameDurationOnPhone`、
   `UIRequiresFullScreen`、`zhuye` URL scheme、竖屏 + 左右横屏。
 
 ### Android（`platform/android/gradle/`）
 
 - 清单：`dev.gpui.mobile.GpuiActivity`（gpui-mobile 的 NativeActivity 子类，含 IME 合成），`android.app.lib_name=${nativeLibraryName}`
-  → `zhuye_mobile_app`；`zhuye` scheme 深链；`configChanges` 覆盖旋转/键盘/暗色等（规避 gpui-mobile 重建 Activity panic）；
+  → `zhuye_mobile_app`；`zhuye` scheme 深链；`configChanges` 覆盖旋转/键盘/暗色/字号/语言/方向等（规避 gpui-mobile 重建 Activity panic）；
   `usesCleartextTraffic=true`（理由同上）。
-- `app/build.gradle.kts`：AGP 9.1.0，compileSdk/targetSdk 34，minSdk 26，Java 17；`java.srcDirs` 直接引用
+- `app/build.gradle.kts`：AGP 9.1.0（需 `build-tools;36.0.0`），compileSdk/targetSdk 34，minSdk 26，Java 17；`java.srcDirs` 直接引用
   `-PGPUI_MOBILE_SRC` 下的 `android/java` 与已启用包（clipboard、deeplink）的 Java 胶水；`-Pzhuye.abis` 决定 `abiFilters`
   与 jniLibs 保留调试符号列表；依赖 `androidx.core` 与 `core-splashscreen`。资产 `assets/fonts/NotoColorEmoji.ttf`（CBDT）
   供 gpui-mobile 在 Android 13+ 上提供可渲染的 emoji，`OFL.txt` 随附。
@@ -152,7 +152,7 @@
 |---|---|---|
 | 核心单测 | `core/src/*_tests.rs`、`protocol/dto_tests.rs`、`reducer/tests.rs` | 纯函数与 DTO 契约（上游真实 JSON 夹具） |
 | WS 测试 | `core/src/ws/tests.rs` | 本地监听端口 + 模拟服务端：首两帧、容错事件、提交、重连退避 |
-| 界面逻辑单测 | `app/src/ui/widgets_tests.rs`、`workspace/diff_tests.rs`、`terminal/vt_tests.rs`、`terminal/term_render_tests.rs`、`platform/tests.rs` | 状态映射、diff 解析、VT 解析器行为（回滚、备用屏、光标、颜色）、渲染行收集、深链解析 |
+| 界面逻辑单测 | `app/src/ui/widgets_tests.rs`、`ui/shell/tests.rs`、`ui/session/peer_detail/tests.rs`、`workspace/diff_tests.rs`、`terminal/vt_tests.rs`、`terminal/term_render_tests.rs`、`platform/tests.rs` | 状态映射、返回键决策、diff 解析、VT 解析器行为（回滚、备用屏、光标、颜色）、渲染行收集、深链解析 |
 | 端到端（本机） | `scripts/run-macos.sh --mock` + 验证种子 + 截图/AX/真实点击 | 已覆盖：设备、实时/历史会话、流式、审批/问题/提问卡片、重命名/压缩/中断/引导/权限模式、文件编辑保存、搜索、Git 暂存/提交、终端渲染/输入/快捷键 |
 | 交叉编译 | `cargo build -p zhuye-mobile-app --lib --target <triple>` | iOS 真机 / 模拟器三元组与 Android ABI |
 | 宿主构建 | `scripts/build-ios.sh --simulator --no-run`、`scripts/build-android.sh --no-run` | 需 Xcode / Android SDK（见 README） |
@@ -162,4 +162,5 @@
 - 升级 gpui-mobile / gpui-kit / zhuye-protocol 时要整体验证：iOS 宿主头文件与 FFI 名称、Android Java 胶水路径
   （`src/android/java` 与 `src/packages/<name>/java`）、`gpui_ios_*` 导出列表、GPUI API 变化。
 - 新增 gpui-mobile package 时，除在根 `Cargo.toml` 启用特性外，还要把对应 `packages/<name>/java` 加进 Android 的 `java.srcDirs`。
-- 新增平台能力优先放在 `platform/`，界面层不直接引用 `gpui_mobile`（除 `platform/` 与 `terminal` 无关模块外）。
+- 核心单测补充：`core/src/error_tests.rs`、`core/src/pairing_tests.rs`、`core/src/ws/bind_tests.rs`。
+- 新增平台能力优先放在 `platform/`，界面层不直接引用 `gpui_mobile`（仅限 `platform/{android,ios,mod}.rs`）。

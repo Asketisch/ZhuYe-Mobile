@@ -59,3 +59,20 @@ fn transient_classification() {
     assert!(MobileError::Stream("x".into()).is_transient());
     assert!(!MobileError::InvalidInput("x".into()).is_transient());
 }
+
+#[test]
+fn maps_additional_upstream_errors_to_chinese() {
+    let e = MobileError::from_http(
+        403,
+        r#"{"error":"remote write operations are disabled by peer"}"#,
+    );
+    assert!(e.to_string().contains("远程写入"), "{e}");
+    let e = MobileError::from_http(403, r#"{"error":"workspace sharing disabled"}"#);
+    assert!(e.to_string().contains("工作区共享"), "{e}");
+    let e = MobileError::from_http(403, r#"{"error":"remote PTY disabled"}"#);
+    assert!(e.to_string().contains("远程终端"), "{e}");
+    let e = MobileError::from_http(404, r#"{"error":"workspace not found"}"#);
+    assert!(e.to_string().contains("找不到该工作区"), "{e}");
+    let e = MobileError::from_http(400, r#"{"error":"invalid session id"}"#);
+    assert!(e.to_string().contains("会话 ID 无效"), "{e}");
+}

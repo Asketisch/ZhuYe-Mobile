@@ -86,7 +86,9 @@ impl MockShell {
             match byte {
                 // 转义序列整体吞掉：`ESC [ …` / `ESC O …` 共 3 字节，单独的 ESC 1 字节。
                 0x1b => {
-                    i += usize::from(matches!(raw.get(i), Some(b'[' | b'O')));
+                    if matches!(raw.get(i), Some(b'[' | b'O')) {
+                        i += 2;
+                    }
                 }
                 b'\r' | b'\n' if self.full_screen => self.line.clear(),
                 b'\r' | b'\n' => {

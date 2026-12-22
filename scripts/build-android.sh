@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 构建 Android APK，并（默认）安装、启动到连接的设备或模拟器上。
 #
-# 用法：scripts/build-android.sh [--device|--emulator] [--release] [--clean] [--no-run] [--abis a,b] [--screenshot 图片]
+# 用法：scripts/build-android.sh [--device|--emulator] [--release] [--clean] [--no-run] [--no-build] [--abis a,b] [--screenshot 图片]
 #
 #   --device      装到连接的真机 / 授权过的 adb 设备（默认）。只编译 arm64-v8a。
-#   --emulator    装到正在运行的 Android 模拟器。只编译 x86_64。
+#   --emulator    装到正在运行的 Android 模拟器（自动探测 ABI，未连接时跟随宿主机架构）。
 #   --release     Release 构建（默认 Debug）。
 #   --clean       先清理 Rust 与 Gradle 的产物。
 #   --no-run      只构建，不安装、不启动。
@@ -23,9 +23,24 @@ usage() {
 }
 parse_common_args device "$@" || { usage; exit 0; }
 ANDROID_KIND="$TARGET_KIND"
+detect_emulator_abi() {
+    local abi=""
+    if command -v adb >/dev/null 2>&1; then
+        abi="$(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r[:space:]' || true)"
+    fi
+    case "$abi" in
+        arm64-v8a|x86_64) echo "$abi"; return 0 ;;
+    esac
+    if [ "$(uname -m)" = "arm64" ]; then
+        echo "arm64-v8a"
+    else
+        echo "x86_64"
+    fi
+}
+
 case "$ANDROID_KIND" in
     device)   DEFAULT_ABIS="arm64-v8a" ;;
-    emulator) DEFAULT_ABIS="x86_64" ;;
+    emulator) DEFAULT_ABIS="$(detect_emulator_abi)" ;;
     *) die "未知目标：${ANDROID_KIND}（可用 --device 或 --emulator）" ;;
 esac
 ABIS="${ABIS:-$DEFAULT_ABIS}"
@@ -42,7 +57,6 @@ if [ "${SKIP_BUILD:-false}" = false ]; then
     GPUI_SRC="$(gpui_mobile_src)"
 
     step "Android —— $PROFILE —— $ANDROID_KIND —— $ABIS"
-    [ "$ANDROID_KIND" = device ] || [ "$ABIS" != arm64-v8a ] || warn "模拟器通常是 x86_64，当前只编译了 arm64-v8a，可能装不上。"
 
     if $DO_CLEAN; then
         info "清理产物…"
@@ -56,9 +70,11 @@ if [ "${SKIP_BUILD:-false}" = false ]; then
     ndk_args=()
     IFS=',' read -r -a abi_list <<< "$ABIS"
     for abi in "${abi_list[@]}"; do ndk_args+=(-t "$abi"); done
-    (cd "$REPO_ROOT" && cargo ndk "${ndk_args[@]}" --platform 26 -o "$JNI_LIBS" build -p "$APP_CRATE" --lib \
+    (cd "$REPO_ROOT" && cargo ndk "${ndk_args[@]}" --platform 26 -o "$JNI_LIBS" build --locked -p "$APP_CRATE" --lib \
         $([ "$PROFILE" = release ] && echo --release || true))
     for abi in "${abi_list[@]}"; do
+        # gpui-mobile 声明了 cdylib，cargo-ndk 会额外产出未被引用的 libgpui_mobile.so（debug 下约 394 MB）。
+        rm -f "$JNI_LIBS/$abi/libgpui_mobile.so"
         [ -f "$JNI_LIBS/$abi/lib$APP_LIB.so" ] || die "没有生成 $JNI_LIBS/$abi/lib$APP_LIB.so"
         info "lib$APP_LIB.so（${abi}）：$(du -h "$JNI_LIBS/$abi/lib$APP_LIB.so" | cut -f1)"
     done
@@ -89,7 +105,8 @@ require_cmd adb "把 Android SDK 的 platform-tools 加进 PATH，或运行 scri
 if ! adb devices 2>/dev/null | grep -E '[[:blank:]](device|emulator)[[:blank:]]*$' >/dev/null; then
     if [ "$ANDROID_KIND" = emulator ]; then
         avd="$(emulator -list-avds 2>/dev/null | head -1 || true)"
-        [ -n "$avd" ] || die "没有可用的模拟器镜像：用 sdkmanager 安装 \"system-images;android-34;google_apis;x86_64\" 并创建 AVD。"
+        local_img_abi="$( [ "$(uname -m)" = arm64 ] && echo arm64-v8a || echo x86_64 )"
+        [ -n "$avd" ] || die "没有可用的模拟器镜像：用 sdkmanager 安装 \"system-images;android-34;google_apis;${local_img_abi}\" 并创建 AVD。"
         info "启动模拟器 ${avd}…"
         emulator -avd "$avd" -no-snapshot-load >/dev/null 2>&1 &
         adb wait-for-device

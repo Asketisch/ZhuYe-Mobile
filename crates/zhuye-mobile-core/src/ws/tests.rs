@@ -267,10 +267,7 @@ async fn session_stream_stops_on_open_rejection() {
     match next_event(&mut stream).await {
         StreamEvent::Failed { code, message } => {
             assert_eq!(code, "open_rejected");
-            assert!(
-                message.contains("workspace query param required"),
-                "{message}"
-            );
+            assert!(message.contains("缺少工作区参数"), "{message}");
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -417,4 +414,77 @@ async fn http_errors_follow_sidecar_status_codes() {
     let expected: StatusInfo = serde_json::from_str("{}").unwrap();
     assert_eq!(ok, expected);
     assert!(ok.ready && ok.share_workspaces && ok.allow_remote_write);
+}
+
+#[tokio::test]
+async fn queued_submission_during_backoff_flushes_after_reconnect() {
+    let (got_tx, got_rx) = oneshot::channel::<String>();
+    let got_tx = Arc::new(tokio::sync::Mutex::new(Some(got_tx)));
+    let base = ws_server(2, move |mut ws, idx| {
+        let got_tx = got_tx.clone();
+        async move {
+            let _ = ws
+                .send(Message::Text(
+                    serde_json::to_string(&plugins_event()).unwrap().into(),
+                ))
+                .await;
+            let _ = ws
+                .send(Message::Text(
+                    serde_json::to_string(&configured_event()).unwrap().into(),
+                ))
+                .await;
+            if idx == 0 {
+                let _ = ws.close(None).await;
+                return;
+            }
+            if let Some(Ok(Message::Text(txt))) = ws.next().await
+                && let Some(tx) = got_tx.lock().await.take()
+            {
+                let _ = tx.send(txt.to_string());
+            }
+        }
+    })
+    .await;
+    let rt = RuntimeHandle::new().unwrap();
+    let mut s = SessionStream::connect(&rt, client(&base), SessionTarget::default());
+    // 等首次打开与断开。
+    while let Some(ev) = tokio::time::timeout(WAIT, s.recv()).await.unwrap() {
+        if matches!(ev, StreamEvent::Closed { .. }) {
+            break;
+        }
+    }
+    s.submit(ops::user_input("断线消息")).unwrap();
+    let raw = tokio::time::timeout(WAIT, got_rx).await.unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["op"]["type"], "user_input");
+    assert_eq!(v["op"]["items"][0]["text"], "断线消息");
+}
+
+#[tokio::test]
+async fn ws_handshake_401_fails_without_retrying() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf).await;
+        let body = r#"{"error":"missing or invalid bearer token"}"#;
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+    let rt = RuntimeHandle::new().unwrap();
+    let mut s = SessionStream::connect(&rt, client(&base), SessionTarget::default());
+    let ev = tokio::time::timeout(WAIT, s.recv()).await.unwrap().unwrap();
+    assert!(
+        matches!(ev, StreamEvent::Failed { code, message } if code == "http_401" && message.contains("访问口令"))
+    );
+    assert!(
+        tokio::time::timeout(WAIT, s.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

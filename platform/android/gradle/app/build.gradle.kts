@@ -72,8 +72,10 @@ android {
 
     packaging {
         // Rust 库在 release 下已经由 cargo strip 过，Gradle 再 strip 会破坏回溯符号。
+        // 同时排除 cargo-ndk 一并产出的未引用 libgpui_mobile.so（静态链接已合入主库）。
         jniLibs {
             keepDebugSymbols += abis.map { "*/$it/libzhuye_mobile_app.so" }
+            excludes += listOf("**/libgpui_mobile.so")
         }
     }
 

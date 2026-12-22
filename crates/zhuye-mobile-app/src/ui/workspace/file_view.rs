@@ -33,8 +33,7 @@ pub struct FileView {
     loading: bool,
     saving: bool,
     error: Option<String>,
-    writable: bool,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl FileView {
@@ -54,7 +53,12 @@ impl FileView {
         let subscription = cx.subscribe_in(&editor, window, |this, _, ev, window, cx| {
             this.on_editor_event(ev, window, cx)
         });
-        let writable = app.read(cx).can_write(peer_id);
+        let observe_app = cx.observe(&app, |this, app, cx| {
+            if !app.read(cx).can_write(&this.peer_id) && this.editing && !this.saving {
+                this.cancel_editing(cx);
+            }
+            cx.notify();
+        });
         let mut this = Self {
             app,
             peer_id: peer_id.to_owned(),
@@ -68,11 +72,14 @@ impl FileView {
             loading: true,
             saving: false,
             error: None,
-            writable,
-            _subscription: subscription,
+            _subscriptions: vec![subscription, observe_app],
         };
         this.load(cx);
         this
+    }
+
+    fn writable(&self, cx: &gpui::App) -> bool {
+        self.app.read(cx).can_write(&self.peer_id)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -108,6 +115,8 @@ impl FileView {
 
     /// 把文本装进编辑器并回到只读状态。`set_value` 需要 `Window`，经窗口句柄取得。
     fn set_content(&mut self, content: FileContent, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.dirty = false;
         let editor = self.editor.clone();
         let text = content.content.clone();
         let _ = self.window.update(cx, move |_, window, cx| {
@@ -116,26 +125,30 @@ impl FileView {
                 editor.set_readonly(true, cx);
             });
         });
-        self.editing = false;
-        self.dirty = false;
         self.content = Some(content);
     }
 
     fn on_editor_event(&mut self, ev: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
         match ev {
             InputEvent::Change if self.editing => {
-                self.dirty = true;
-                cx.notify();
+                let dirty = self
+                    .content
+                    .as_ref()
+                    .is_some_and(|c| self.editor.read(cx).value().as_ref() != c.content.as_str());
+                if dirty != self.dirty {
+                    self.dirty = dirty;
+                    cx.notify();
+                }
             }
-            InputEvent::Focus => platform::show_keyboard(),
+            InputEvent::Focus if self.editing && !self.saving => platform::show_keyboard(),
             InputEvent::Blur => platform::hide_keyboard(),
             _ => {}
         }
     }
 
     /// 允许编辑的条件：桌面端允许远程写入，且文件是完整的文本。
-    fn can_edit(&self) -> bool {
-        self.writable
+    fn can_edit(&self, cx: &gpui::App) -> bool {
+        self.writable(cx)
             && self
                 .content
                 .as_ref()
@@ -143,7 +156,7 @@ impl FileView {
     }
 
     fn start_editing(&mut self, cx: &mut Context<Self>) {
-        if !self.can_edit() {
+        if !self.can_edit(cx) {
             return;
         }
         let editor = self.editor.clone();
@@ -158,14 +171,15 @@ impl FileView {
     }
 
     fn cancel_editing(&mut self, cx: &mut Context<Self>) {
-        if let Some(content) = self.content.clone() {
+        platform::hide_keyboard();
+        if let Some(content) = self.content.take() {
             self.set_content(content, cx);
         }
         cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || !self.can_edit(cx) {
             return;
         }
         let client = match self.app.read(cx).client(&self.peer_id) {
@@ -177,6 +191,11 @@ impl FileView {
         };
         let text = self.editor.read(cx).value().to_string();
         self.saving = true;
+        // 保存期间锁住编辑器，避免并发输入在成功回调时被静默丢弃。
+        let editor = self.editor.clone();
+        let _ = self.window.update(cx, move |_, _, cx| {
+            editor.update(cx, |editor, cx| editor.set_readonly(true, cx));
+        });
         let saved = text.clone();
         let workspace = self.workspace.clone();
         let path = self.path.clone();
@@ -189,20 +208,23 @@ impl FileView {
                 this.saving = false;
                 match result {
                     Ok(_) => {
+                        platform::hide_keyboard();
                         if let Some(content) = this.content.as_mut() {
                             content.content.clone_from(&saved);
                             content.size = saved.len() as u64;
                         }
-                        let editor = this.editor.clone();
-                        let _ = this.window.update(cx, move |_, _, cx| {
-                            editor.update(cx, |editor, cx| editor.set_readonly(true, cx));
-                        });
                         this.editing = false;
                         this.dirty = false;
                         this.app
                             .update(cx, |app, cx| app.toast(ToastLevel::Success, "已保存", cx));
                     }
-                    Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
+                    Err(e) => {
+                        let editor = this.editor.clone();
+                        let _ = this.window.update(cx, move |_, _, cx| {
+                            editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
+                        });
+                        this.app.update(cx, |app, cx| app.toast_error(&e, cx));
+                    }
                 }
                 cx.notify();
             },
@@ -220,7 +242,7 @@ impl FileView {
     }
 
     fn file_name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
     }
 }
 
@@ -230,22 +252,30 @@ impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(content) = &self.content else {
-            let mut waiting = pageless(cx);
+            let mut waiting = pageless(cx).p_4().gap_2();
             if let Some(msg) = &self.error {
-                waiting = waiting.child(error_box(msg.clone(), cx));
+                waiting = waiting.child(error_box(msg.clone(), cx)).child(
+                    Button::new("file-retry")
+                        .outline()
+                        .small()
+                        .label("重试")
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                );
             }
             if self.loading {
                 waiting = waiting.child(loading_row("正在读取文件…", cx));
             }
             return waiting;
         };
-        let content = content.clone();
-        let mut meta: Vec<AnyElement> =
-            vec![pill(human_size(content.size), theme.muted_foreground)];
-        if content.binary {
+        // 只拷贝三个标量字段，避免每次击键克隆整份（最高 1 MiB）文件内容。
+        let (size, binary, truncated) = (content.size, content.binary, content.truncated);
+        let writable = self.writable(cx);
+        let can_edit = writable && !binary && !truncated;
+        let mut meta: Vec<AnyElement> = vec![pill(human_size(size), theme.muted_foreground)];
+        if binary {
             meta.push(pill("二进制", theme.warning));
         }
-        if content.truncated {
+        if truncated {
             meta.push(pill("文件过大，已截断", theme.warning));
         }
         if self.dirty {
@@ -285,7 +315,7 @@ impl Render for FileView {
                         .w_full()
                         .icon(IconName::Settings)
                         .label("编辑")
-                        .disabled(!self.can_edit())
+                        .disabled(!can_edit)
                         .on_click(cx.listener(|this, _, _, cx| this.start_editing(cx))),
                 ),
                 div().flex_1().child(
@@ -295,7 +325,7 @@ impl Render for FileView {
                         .w_full()
                         .icon(IconName::Copy)
                         .label("复制")
-                        .disabled(content.binary)
+                        .disabled(binary)
                         .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                 ),
             ]
@@ -323,7 +353,7 @@ impl Render for FileView {
                     .child(self.path.clone()),
             )
             .child(div().flex().flex_row().flex_wrap().gap_1().children(meta))
-            .when(!self.can_edit() && self.writable, |d| {
+            .when(!can_edit && writable, |d| {
                 d.child(
                     div()
                         .text_xs()
@@ -331,7 +361,7 @@ impl Render for FileView {
                         .child("只能预览：二进制或被截断的文件不能在移动端编辑"),
                 )
             })
-            .when(!self.writable, |d| {
+            .when(!writable, |d| {
                 d.child(
                     div()
                         .text_xs()
@@ -342,7 +372,7 @@ impl Render for FileView {
             .child(div().flex().flex_row().gap_2().children(actions));
         pageless(cx)
             .child(header)
-            .when(content.binary, |d| {
+            .when(binary, |d| {
                 d.child(
                     div()
                         .px_4()
@@ -351,7 +381,7 @@ impl Render for FileView {
                         .child("二进制文件，无法在移动端预览。"),
                 )
             })
-            .when(!content.binary, |d| {
+            .when(!binary, |d| {
                 d.child(
                     div()
                         .flex_1()
@@ -361,7 +391,7 @@ impl Render for FileView {
                         .child(
                             Editor::new(&self.editor)
                                 .size_full()
-                                .readonly(!self.editing)
+                                .readonly(!self.editing || self.saving)
                                 .appearance(false),
                         ),
                 )

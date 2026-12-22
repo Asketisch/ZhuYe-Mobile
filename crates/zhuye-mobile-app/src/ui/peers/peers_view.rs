@@ -34,7 +34,13 @@ impl PeersView {
         let theme = cx.theme().clone();
         let peer_id = peer.id.clone();
         let remove_id = peer.id.clone();
-        let mut sub = peer.host_label();
+        let mut sub = url::Url::parse(&peer.base_url)
+            .ok()
+            .and_then(|u| match (u.host_str(), u.port()) {
+                (Some(h), Some(p)) => Some(format!("{}:{p}", h.trim_matches(['[', ']']))),
+                _ => None,
+            })
+            .unwrap_or_else(|| peer.host_label());
         if let Some(status) = &status {
             sub.push_str(" · ");
             sub.push_str(if status.model.is_empty() {
@@ -189,9 +195,12 @@ impl EventEmitter<Nav> for PeersView {}
 impl Render for PeersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (peers, status) = {
+        let items: Vec<(PeerConfig, Option<StatusInfo>)> = {
             let app = self.app.read(cx);
-            (app.peers.clone(), app.status.clone())
+            app.peers
+                .iter()
+                .map(|peer| (peer.clone(), app.status.get(&peer.id).cloned()))
+                .collect()
         };
         page("peers-page")
             .child(
@@ -216,17 +225,16 @@ impl Render for PeersView {
                             })),
                     ),
             )
-            .when(peers.is_empty(), |d| {
+            .when(items.is_empty(), |d| {
                 d.child(empty_hint(
                     "还没有设备。\n在桌面端的「远程连接」页点开二维码，把配对链接复制过来即可添加。",
                     cx,
                 ))
             })
-            .children(peers.into_iter().map(|peer| {
-                {
-                    let peer_status = status.get(&peer.id).cloned();
-                    self.peer_card(peer, peer_status, cx)
-                }
-            }))
+            .children(
+                items
+                    .into_iter()
+                    .map(|(peer, peer_status)| self.peer_card(peer, peer_status, cx)),
+            )
     }
 }

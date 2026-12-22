@@ -276,7 +276,7 @@ fn errors_notices_mode_and_title() {
     })));
     assert!(matches!(&m.items[0], ChatItem::Error { code, .. } if code == "remote_write_disabled"));
     assert!(matches!(&m.items[1], ChatItem::Notice { text } if text.contains('4')));
-    assert!(matches!(&m.items[2], ChatItem::Notice { text } if text.contains("user_interrupt")));
+    assert!(matches!(&m.items[2], ChatItem::Notice { text } if text.contains("用户中断")));
 
     m.apply(&ev(EventMsg::PermissionModeChanged(
         PermissionModeChangedEvent {
@@ -373,6 +373,81 @@ fn touched_reports_only_rows_rewritten_in_place() {
         },
     )));
     assert!(m.drain_touched().is_empty());
+}
+
+#[test]
+fn agent_message_closes_stream_slot_for_next_delta() {
+    let mut m = ChatModel::new();
+    m.apply(&ev(EventMsg::AgentMessageDelta(AgentMessageDelta {
+        delta: "第一段".into(),
+    })));
+    m.apply(&ev(EventMsg::AgentMessage(zhuye_protocol::AgentMessage {
+        text: "第一段完整".into(),
+    })));
+    m.apply(&ev(EventMsg::AgentMessageDelta(AgentMessageDelta {
+        delta: "第二段".into(),
+    })));
+    assert_eq!(
+        messages(&m),
+        vec![(Role::Assistant, "第一段完整"), (Role::Assistant, "第二段"),]
+    );
+}
+
+#[test]
+fn tool_begin_updates_existing_slot_and_turn_complete_finishes_running_tools() {
+    let mut m = ChatModel::new();
+    m.apply(&ev(EventMsg::ToolCallBegin(ToolCallBeginEvent {
+        call_id: "c1".into(),
+        tool_name: "read".into(),
+        args: json!({"path": "a.rs"}),
+        child_id: None,
+    })));
+    m.apply(&ev(EventMsg::ToolCallBegin(ToolCallBeginEvent {
+        call_id: "c1".into(),
+        tool_name: "read_file".into(),
+        args: json!({"path": "b.rs"}),
+        child_id: None,
+    })));
+    assert_eq!(m.items.len(), 1);
+    m.apply(&ev(EventMsg::TurnComplete(
+        zhuye_protocol::TurnCompleteEvent {
+            turn_id: TurnId::new(),
+            usage: Default::default(),
+            status: zhuye_protocol::TurnStatus::Success,
+        },
+    )));
+    assert!(matches!(
+        &m.items[0],
+        ChatItem::ToolCall { tool_name, state: ToolState::Done, .. } if tool_name == "read_file"
+    ));
+}
+
+#[test]
+fn remote_steer_echo_adds_steer_prefix() {
+    let mut m = ChatModel::new();
+    m.apply(&ev(EventMsg::Custom(zhuye_protocol::CustomEvent {
+        kind: "zhuye.remote_user_input".into(),
+        payload: json!({"text": "改用方案 B", "submission_id": "s-steer", "is_steer": true}),
+    })));
+    assert_eq!(messages(&m), vec![(Role::User, "[引导] 改用方案 B")]);
+}
+
+#[test]
+fn snapshot_clears_title_when_missing_and_skips_lone_in_flight_user_text() {
+    let mut m = ChatModel::new();
+    m.title = Some("旧标题".into());
+    let snap: crate::protocol::SessionSnapshot = serde_json::from_value(json!({
+        "session_id": "s2",
+        "title": null,
+        "running": true,
+        "records": [{"type": "message", "turn_id": "11111111-2222-4333-8444-555555555555", "role": "user", "content": "问题"}],
+        "pending_interactions": [],
+        "in_flight_preview": {"user_text": "问题", "thinking_text": "", "assistant_text": "", "tool_calls": []}
+    }))
+    .unwrap();
+    m.apply_snapshot(&snap);
+    assert_eq!(m.title, None);
+    assert_eq!(messages(&m), vec![(Role::User, "问题")]);
 }
 
 fn zhuye_protocol_types_snapshot() -> crate::protocol::SessionSnapshot {

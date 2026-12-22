@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Context, Window, div, prelude::*};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
     Disableable, Sizable,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputState},
 };
 use zhuye_mobile_core::{
     ops,
@@ -15,8 +15,7 @@ use zhuye_mobile_core::{
 use zhuye_protocol::{Answer, Question};
 
 use super::super::chat_view::Selection;
-use super::{BtnStyle, ChatView, ensure_input};
-use crate::platform;
+use super::{BtnStyle, ChatView, ensure_input, on_plain_input_event};
 use crate::ui::keyed;
 
 /// 「自定义补充」输入框的占位文案。
@@ -50,14 +49,16 @@ impl ChatView {
                 .or_default()
                 .resize_with(count, Selection::default);
             for qi in 0..count {
+                let key = custom_key(&id, qi);
                 ensure_input(
                     &mut self.custom_inputs,
-                    &mut self.subscriptions,
-                    &custom_key(&id, qi),
+                    &mut self.input_subs,
+                    &key,
+                    &key,
                     window,
                     cx,
                     |window, cx| InputState::new(window, cx).placeholder(CUSTOM_PLACEHOLDER),
-                    Self::on_custom_input_event,
+                    on_plain_input_event,
                 );
             }
         }
@@ -209,26 +210,30 @@ impl ChatView {
         let selections = self.selections.get(request_id).map(Vec::as_slice);
         (0..count)
             .map(|qi| {
-                let Some(selection) = selections.and_then(|s| s.get(qi)).filter(|_| !skip) else {
+                if skip {
                     return Answer {
                         selected: Vec::new(),
                         custom: None,
                     };
-                };
+                }
+                let selected = selections
+                    .and_then(|s| s.get(qi))
+                    .map(|s| s.chosen.clone())
+                    .unwrap_or_default();
                 let custom = self
                     .custom_inputs
                     .get(&custom_key(request_id, qi))
                     .map(|input| input.read(cx).value().trim().to_owned())
                     .filter(|text| !text.is_empty());
-                Answer {
-                    selected: selection.chosen.clone(),
-                    custom,
-                }
+                Answer { selected, custom }
             })
             .collect()
     }
 
     fn submit_answers(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        if !self.writable || self.responded.contains(request_id) {
+            return;
+        }
         let answers = self.answers(request_id, false, cx);
         self.respond(
             request_id,
@@ -239,26 +244,14 @@ impl ChatView {
 
     /// 跳过：每题都不选、不填（与 PWA 一致）。
     fn skip_answers(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        if !self.writable || self.responded.contains(request_id) {
+            return;
+        }
         let answers = self.answers(request_id, true, cx);
         self.respond(
             request_id,
             ops::ask_user_question_response(request_id, answers),
             cx,
         );
-    }
-
-    fn on_custom_input_event(
-        &mut self,
-        ev: &InputEvent,
-        _: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match ev {
-            InputEvent::Focus => platform::show_keyboard(),
-            InputEvent::Blur => platform::hide_keyboard(),
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => {}
-        }
     }
 }

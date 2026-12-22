@@ -38,6 +38,7 @@ struct Loaded {
     /// 整棵工作树的 diff，已按文件切分；桌面端不支持该接口时为空。
     diffs: Vec<FileDiff>,
     log: Vec<GitLogEntry>,
+    warnings: Vec<String>,
 }
 
 async fn load(client: Arc<PeerClient>, workspace: String) -> Result<Loaded, MobileError> {
@@ -47,13 +48,29 @@ async fn load(client: Arc<PeerClient>, workspace: String) -> Result<Loaded, Mobi
         client.git_log(&workspace, Some(LOG_LIMIT)),
     )
     .await;
-    // diff 与日志失败不影响展示状态；status 失败才算整页失败。
+    let status = status?;
+    let mut warnings = Vec::new();
+    let diffs = match diff {
+        Ok(text) => parse_unified_diff(&text),
+        Err(e) => {
+            log::warn!("读取 Git diff 失败：{e}");
+            warnings.push(format!("读取改动详情失败：{e}"));
+            Vec::new()
+        }
+    };
+    let log = match log {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("读取 Git 提交记录失败：{e}");
+            warnings.push(format!("读取提交记录失败：{e}"));
+            Vec::new()
+        }
+    };
     Ok(Loaded {
-        status: status?,
-        diffs: diff
-            .map(|text| parse_unified_diff(&text))
-            .unwrap_or_default(),
-        log: log.unwrap_or_default(),
+        status,
+        diffs,
+        log,
+        warnings,
     })
 }
 
@@ -69,8 +86,10 @@ pub struct GitView {
     loading: bool,
     /// 暂存 / 提交等写操作进行中。
     busy: bool,
+    /// 刷新请求代际号：避免旧刷新覆盖暂存/提交后的新状态。
+    request_id: u64,
+    last_message_empty: bool,
     error: Option<String>,
-    writable: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,7 +109,7 @@ impl GitView {
         let subscription = cx.subscribe_in(&message, window, |this, _, ev, window, cx| {
             this.on_message_event(ev, window, cx)
         });
-        let writable = app.read(cx).can_write(peer_id);
+        let observe_app = cx.observe(&app, |_, _, cx| cx.notify());
         let mut this = Self {
             app,
             peer_id: peer_id.to_owned(),
@@ -101,12 +120,17 @@ impl GitView {
             message,
             loading: false,
             busy: false,
+            request_id: 0,
+            last_message_empty: true,
             error: None,
-            writable,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, observe_app],
         };
         this.refresh(cx);
         this
+    }
+
+    fn writable(&self, cx: &App) -> bool {
+        self.app.read(cx).can_write(&self.peer_id)
     }
 
     fn client(&self, cx: &App) -> Result<Arc<PeerClient>, MobileError> {
@@ -123,18 +147,42 @@ impl GitView {
                 return;
             }
         };
+        self.request_id = self.request_id.wrapping_add(1);
+        let req_id = self.request_id;
         self.loading = true;
         self.error = None;
         let workspace = self.workspace.clone();
         let runtime = self.app.read(cx).runtime.clone();
-        spawn_io(cx, &runtime, load(client, workspace), |this, result, cx| {
-            this.loading = false;
-            match result {
-                Ok(loaded) => this.loaded = Some(loaded),
-                Err(e) => this.error = Some(e.to_string()),
-            }
-            cx.notify();
-        });
+        spawn_io(
+            cx,
+            &runtime,
+            load(client, workspace),
+            move |this, result, cx| {
+                if this.request_id != req_id {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(loaded) => {
+                        if !loaded.warnings.is_empty() {
+                            let msg = loaded.warnings.join("；");
+                            this.app
+                                .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx));
+                        }
+                        this.expanded.retain(|path| {
+                            loaded
+                                .status
+                                .entries
+                                .iter()
+                                .any(|entry| entry.path == *path)
+                        });
+                        this.loaded = Some(loaded);
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
@@ -142,7 +190,14 @@ impl GitView {
         match ev {
             InputEvent::Focus => platform::show_keyboard(),
             InputEvent::Blur => platform::hide_keyboard(),
-            _ => cx.notify(),
+            InputEvent::Change => {
+                let empty = self.message.read(cx).value().trim().is_empty();
+                if empty != self.last_message_empty {
+                    self.last_message_empty = empty;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => {}
         }
     }
 
@@ -155,7 +210,7 @@ impl GitView {
 
     /// 暂存 / 取消暂存后整体刷新，以桌面端返回的状态为准。
     fn set_staged(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.writable(cx) {
             return;
         }
         let client = match self.client(cx) {
@@ -166,6 +221,8 @@ impl GitView {
             }
         };
         self.busy = true;
+        // 失效进行中的旧刷新，避免覆盖操作后的新状态。
+        self.request_id = self.request_id.wrapping_add(1);
         let workspace = self.workspace.clone();
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
@@ -192,7 +249,17 @@ impl GitView {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.writable(cx) {
+            return;
+        }
+        let has_staged = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.status.entries.iter().any(|e| e.staged));
+        if !has_staged {
+            self.app.update(cx, |app, cx| {
+                app.toast(ToastLevel::Info, "没有已暂存的改动", cx)
+            });
             return;
         }
         let text = self.message.read(cx).value().trim().to_owned();
@@ -209,7 +276,9 @@ impl GitView {
                 return;
             }
         };
+        platform::hide_keyboard();
         self.busy = true;
+        self.request_id = self.request_id.wrapping_add(1);
         let workspace = self.workspace.clone();
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
@@ -221,6 +290,7 @@ impl GitView {
                 match result {
                     Ok(summary) => {
                         this.clear_message(cx);
+                        this.last_message_empty = true;
                         this.app.update(cx, |app, cx| {
                             app.toast(ToastLevel::Success, format!("已提交：{summary}"), cx)
                         });
@@ -262,11 +332,17 @@ impl Render for GitView {
             return body.child(empty_hint("这个工作区不是 Git 仓库", cx));
         }
 
+        let writable = self.writable(cx);
+        let has_staged = loaded.status.entries.iter().any(|e| e.staged);
         body = body.child(branch_card(self, cx));
-        if self.writable {
+        if writable {
             body = body.child(
                 card(cx)
-                    .child(Textarea::new(&self.message).appearance(false))
+                    .child(
+                        Textarea::new(&self.message)
+                            .disabled(self.busy)
+                            .appearance(false),
+                    )
                     .child(
                         div().flex().justify_end().child(
                             Button::new("git-commit")
@@ -278,7 +354,7 @@ impl Render for GitView {
                                 } else {
                                     "提交已暂存的改动"
                                 })
-                                .disabled(empty_message || self.busy)
+                                .disabled(empty_message || !has_staged || self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
                         ),
                     ),
@@ -299,7 +375,7 @@ impl Render for GitView {
         }
         let rows: Vec<AnyElement> = entries
             .iter()
-            .map(|entry| entry_row(self, entry, cx))
+            .map(|entry| entry_row(self, entry, writable, cx))
             .collect();
         body.children(rows)
             .child(section_title("提交记录", cx))

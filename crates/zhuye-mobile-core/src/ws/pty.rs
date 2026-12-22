@@ -5,20 +5,23 @@
 //! 终端会话不可恢复，连接断开后不自动重连，由界面层决定是否重开。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::util::{IncrementalUtf8, describe_ws_error};
-use crate::error::MobileError;
+use crate::error::{MobileError, translate_server_message};
 use crate::http::PeerClient;
 use crate::protocol::WsPtyFrame;
 use crate::runtime::RuntimeHandle;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(25);
+const PONG_TIMEOUT: Duration = Duration::from_secs(50);
+const MIN_COLS: u16 = 10;
+const MIN_ROWS: u16 = 4;
 
 /// 界面层发给终端流的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +94,8 @@ impl PtyStream {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let params = vec![
             ("workspace", workspace.trim().to_string()),
-            ("cols", cols.max(10).to_string()),
-            ("rows", rows.max(4).to_string()),
+            ("cols", cols.max(MIN_COLS).to_string()),
+            ("rows", rows.max(MIN_ROWS).to_string()),
         ];
         let url = client.ws_url("/v1/ws/pty", &params);
         runtime.spawn_detached("pty-stream", run_loop(url, cmd_rx, ev_tx));
@@ -167,16 +170,24 @@ async fn run_loop(
 
     let (mut sink, mut stream) = ws.split();
     let mut decoder = IncrementalUtf8::default();
+    let mut last_rx = Instant::now();
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping.tick().await;
     loop {
         tokio::select! {
             cmd = cmds.recv() => match cmd {
                 Some(PtyCommand::Input(bytes)) => {
-                    if send_frame(&mut sink, &WsPtyFrame::input_bytes(&bytes), &ev).await.is_err() {
+                    if send_frame(&mut sink, &WsPtyFrame::input_bytes(&bytes)).await.is_err() {
                         break;
                     }
                 }
                 Some(PtyCommand::Resize { cols, rows }) => {
-                    if send_frame(&mut sink, &WsPtyFrame::Resize { cols, rows }, &ev).await.is_err() {
+                    let frame = WsPtyFrame::Resize {
+                        cols: cols.max(MIN_COLS),
+                        rows: rows.max(MIN_ROWS),
+                    };
+                    if send_frame(&mut sink, &frame).await.is_err() {
                         break;
                     }
                 }
@@ -187,48 +198,76 @@ async fn run_loop(
             },
             msg = stream.next() => match msg {
                 Some(Ok(Message::Text(txt))) => {
-                    let Some(frame) = serde_json::from_str::<WsPtyFrame>(txt.as_str()).ok() else {
-                        continue;
+                    last_rx = Instant::now();
+                    let frame = match serde_json::from_str::<WsPtyFrame>(txt.as_str()) {
+                        Ok(frame) => frame,
+                        Err(e) => {
+                            log::warn!("忽略无法解析的终端帧：{e}");
+                            continue;
+                        }
                     };
                     match frame {
-                        WsPtyFrame::Output { data_b64 } => {
-                            match base64::engine::general_purpose::STANDARD.decode(data_b64.as_bytes()) {
-                                Ok(bytes) => {
-                                    let text = decoder.push(&bytes);
-                                    if !text.is_empty()
-                                        && ev.send(PtyEvent::Output(text)).is_err()
-                                    {
-                                        break;
-                                    }
+                        frame @ WsPtyFrame::Output { .. } => {
+                            if let Some(bytes) = frame.output_bytes() {
+                                let text = decoder.push(&bytes);
+                                if !text.is_empty()
+                                    && ev.send(PtyEvent::Output(text)).is_err()
+                                {
+                                    break;
                                 }
-                                Err(e) => log::warn!("忽略无法解码的终端输出帧：{e}"),
+                            } else {
+                                log::warn!("忽略无法解码的终端输出帧（非法 base64）");
                             }
                         }
                         WsPtyFrame::Exit { code } => {
-                            let tail = decoder.flush();
-                            if !tail.is_empty() {
-                                let _ = ev.send(PtyEvent::Output(tail));
-                            }
+                            flush_decoder(&mut decoder, &ev);
                             let _ = ev.send(PtyEvent::Exit { code });
                             break;
                         }
                         WsPtyFrame::Error { msg } => {
-                            let _ = ev.send(PtyEvent::Error(msg));
+                            flush_decoder(&mut decoder, &ev);
+                            let _ = ev.send(PtyEvent::Error(translate_server_message(&msg)));
                             break;
                         }
                         WsPtyFrame::Input { .. } | WsPtyFrame::Resize { .. } => {}
                     }
                 }
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Ok(_)) => {}
+                Some(Ok(Message::Close(_))) | None => {
+                    flush_decoder(&mut decoder, &ev);
+                    break;
+                }
+                Some(Ok(_)) => {
+                    last_rx = Instant::now();
+                }
                 Some(Err(e)) => {
-                    log::info!("终端流中断：{}", describe_ws_error(e));
+                    flush_decoder(&mut decoder, &ev);
+                    let reason = describe_ws_error(e);
+                    log::info!("终端流中断：{reason}");
+                    let _ = ev.send(PtyEvent::Error(reason));
                     break;
                 }
             },
+            _ = ping.tick() => {
+                if last_rx.elapsed() >= PONG_TIMEOUT {
+                    flush_decoder(&mut decoder, &ev);
+                    let _ = ev.send(PtyEvent::Error("连接心跳超时".into()));
+                    break;
+                }
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    flush_decoder(&mut decoder, &ev);
+                    break;
+                }
+            }
         }
     }
     let _ = ev.send(PtyEvent::Closed);
+}
+
+fn flush_decoder(decoder: &mut IncrementalUtf8, ev: &mpsc::UnboundedSender<PtyEvent>) {
+    let tail = decoder.flush();
+    if !tail.is_empty() {
+        let _ = ev.send(PtyEvent::Output(tail));
+    }
 }
 
 async fn send_frame(
@@ -239,11 +278,15 @@ async fn send_frame(
         Message,
     >,
     frame: &WsPtyFrame,
-    ev: &mpsc::UnboundedSender<PtyEvent>,
 ) -> Result<(), ()> {
-    let text = serde_json::to_string(frame).unwrap_or_default();
+    let text = match serde_json::to_string(frame) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("跳过无法序列化的终端帧：{e}");
+            return Ok(());
+        }
+    };
     if sink.send(Message::Text(text.into())).await.is_err() {
-        let _ = ev.send(PtyEvent::Closed);
         return Err(());
     }
     Ok(())
