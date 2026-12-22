@@ -1,79 +1,103 @@
+# 烛夜移动端日常轻量 CI：仅在推送 main（忽略纯文档改动）、PR 或手动派发时跑快速检查。
+# 完整双端（Android Release APK + iOS 模拟器/真机静态库 + 全工作区 lint/test）预检与发版见 release.yml。
+
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  macos:
-    name: Lint, test & iOS simulator build
-    # macos-14 在本仓库会被解析成不受支持的 macos-14-arm64，任务直接取消。
-    # 与 ZhuYe-Desktop 一样使用 macos-latest。
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # rust-toolchain.toml 跟随 stable（1.100+）；这里补上 iOS 目标。
-      - name: Add Rust targets
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-apple-ios-sim
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Check (fmt + clippy + tests)
-        run: scripts/check.sh
-
-      # 只编译 Rust 静态库 + xcodegen + xcodebuild（不启动模拟器）。
-      - name: Build iOS app for simulator
-        run: scripts/build-ios.sh --simulator --no-run
-
-  android:
-    name: Android arm64 build
+  fmt:
+    name: Rust fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: >-
-            platform-tools
-            platforms;android-34
-            build-tools;34.0.0
-            build-tools;36.0.0
-            ndk;27.3.13750724
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Add Rust targets
+  static:
+    name: Static & parity checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check XML/Plist syntax, version parity & file length limit
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-linux-android
+          python3 - <<'PY'
+          import pathlib, plistlib, re, sys, xml.etree.ElementTree as ET
+
+          for path in (
+              "platform/android/gradle/app/src/main/AndroidManifest.xml",
+              "platform/android/gradle/app/src/main/res/values/colors.xml",
+          ):
+              ET.parse(path)
+
+          with open("platform/ios/Info.plist", "rb") as f:
+              plist_ver = plistlib.load(f)["CFBundleShortVersionString"]
+
+          cargo_toml = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m_cargo = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', cargo_toml)
+          gradle = pathlib.Path("platform/android/gradle/app/build.gradle.kts").read_text(encoding="utf-8")
+          m_gradle = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+          if not m_cargo or not m_gradle:
+              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号")
+          cargo_ver, gradle_ver = m_cargo.group(1), m_gradle.group(1)
+          if len({cargo_ver, gradle_ver, plist_ver}) != 1:
+              sys.exit(f"FAIL: 版本号不一致 Cargo.toml={cargo_ver} gradle={gradle_ver} Info.plist={plist_ver}")
+
+          oversized = []
+          for rs in sorted(pathlib.Path("crates").rglob("*.rs")):
+              lines = len(rs.read_text(encoding="utf-8").splitlines())
+              if lines > 500:
+                  oversized.append(f"{rs}: {lines}")
+          if oversized:
+              sys.exit("FAIL: 以下 Rust 文件超过 500 行上限：\n" + "\n".join(oversized))
+
+          print(f"OK: version={cargo_ver}, XML/Plist valid, all .rs <= 500 lines")
+          PY
+
+  core:
+    name: Core clippy & unit tests
+    needs: [fmt]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Build Android APK (arm64-v8a)
-        run: scripts/build-android.sh --no-run --abis arm64-v8a
-
-      - uses: actions/upload-artifact@v4
         with:
-          name: zhuye-mobile-debug-apk
-          path: platform/android/gradle/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          prefix-key: v1-core
+          shared-key: ubuntu-x64
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Clippy (zhuye-mobile-core)
+        run: cargo clippy --locked -p zhuye-mobile-core --all-targets -- -D warnings
+
+      - name: Test (zhuye-mobile-core)
+        run: cargo test --locked -p zhuye-mobile-core
