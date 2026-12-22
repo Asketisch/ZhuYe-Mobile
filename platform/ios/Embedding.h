@@ -10,6 +10,12 @@
 extern "C" {
 #endif
 
+// 嵌入模式入口。钉住的 gpui_ios.h 没有这些声明，上游示例把它们写在 Embedding.h 里。
+// 定义在 gpui-mobile 的 src/ios/ffi.rs。
+void gpui_ios_set_embedded(void);
+void *gpui_ios_view_controller(void *window);
+void gpui_ios_layout_view(void *window);
+
 /// 登记启动回调（创建主窗口）；须在主线程、`zhuye_ios_run` 之前调用。
 void zhuye_ios_register_app(void);
 

@@ -140,7 +140,7 @@ jobs:
           retention-days: 30
 
   publish:
-    name: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && 'attach to release' || 'verify release bundle (dry-run)' }}
+    name: verify release bundle
     needs: [android, ios]
     runs-on: ubuntu-latest
     steps:
