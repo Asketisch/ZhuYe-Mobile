@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use zhuye_mobile_core::pairing::parse_pairing_input;
 
 /// 扫码结果收件箱上限，防止异常高频回调堆积。
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 const MAX_PENDING_SCANS: usize = 4;
 /// 允许的最长二维码内容字节数（与深链上限保持一致）。
 const MAX_SCAN_LEN: usize = 2048;
