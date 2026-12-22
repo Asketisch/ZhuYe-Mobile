@@ -1,7 +1,7 @@
 //! 设备详情页的实时会话与历史会话分组列表（自 `sections.rs` 拆分，保持单文件 ≤ 500 行）。
 
 use gpui::{AnyElement, Context, ElementId, Hsla, Window, div, prelude::*, px};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, StyledExt};
 
 use crate::state::{ChatTarget, Nav, Route};

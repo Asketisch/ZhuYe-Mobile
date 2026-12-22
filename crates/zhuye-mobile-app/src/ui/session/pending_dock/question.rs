@@ -4,7 +4,7 @@
 
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Sizable, StyledExt,
+    Icon, IconName, Sizable, StyledExt,
     input::{Input, InputState},
 };
 use zhuye_mobile_core::{

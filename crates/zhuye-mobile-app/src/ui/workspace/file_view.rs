@@ -255,7 +255,7 @@ impl Render for FileView {
         let mono = cx.theme().mono_font_family.clone();
         let name = self.file_name().to_owned();
         let Some(content) = &self.content else {
-            let mut waiting = pageless().child(
+            let waiting = pageless().child(
                 header_bar()
                     .child(
                         Button::new("file-back")

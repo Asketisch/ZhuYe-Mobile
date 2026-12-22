@@ -11,7 +11,7 @@ mod question;
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    Sizable, StyledExt,
+    Sizable,
     input::{Input, InputState},
     text::TextView,
 };

@@ -4,7 +4,7 @@
 //! 不会把拼音漏进终端。快捷键直接发原始字节；方向键按当前光标模式选序列。
 
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, input::Input};
 
 use super::term_view::TerminalView;
