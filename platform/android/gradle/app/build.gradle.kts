@@ -17,6 +17,25 @@ val abis = ((project.findProperty("zhuye.abis") as String?) ?: "arm64-v8a")
     .map { it.trim() }
     .filter { it.isNotEmpty() }
 
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+val hasAnyReleaseSigningEnv = releaseKeystorePath.isNotEmpty() ||
+    releaseKeystorePassword.isNotEmpty() ||
+    releaseKeyAlias.isNotEmpty() ||
+    releaseKeyPassword.isNotEmpty()
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+if (hasAnyReleaseSigningEnv && !hasReleaseSigning) {
+    error("Android 正式签名环境变量不完整：须同时提供 ANDROID_KEYSTORE_PATH、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD。")
+}
+if (hasReleaseSigning && !File(releaseKeystorePath).isFile) {
+    error("ANDROID_KEYSTORE_PATH 指向的 keystore 不存在：$releaseKeystorePath")
+}
+
 android {
     namespace = "com.asketisch.zhuyemobile"
     compileSdk = 34
@@ -36,6 +55,17 @@ android {
         manifestPlaceholders["nativeLibraryName"] = "zhuye_mobile_app"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -43,6 +73,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 已配齐环境变量时走正式签名；否则回退 debug keystore 签名，保证 APK 可直接安装（Android 拒装未签名包）。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("未配置 ANDROID_KEYSTORE_* 正式签名，Release APK 回退使用 debug keystore 签名。")
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isDebuggable = true

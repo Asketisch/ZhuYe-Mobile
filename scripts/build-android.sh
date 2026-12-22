@@ -83,14 +83,7 @@ if [ "${SKIP_BUILD:-false}" = false ]; then
     (cd "$ANDROID_PROJECT" && ./gradlew "$GRADLE_TASK" \
         -PGPUI_MOBILE_SRC="$GPUI_SRC" -Pzhuye.abis="$ABIS" --console=plain)
 fi
-# 未配置发布签名时，Gradle 产出的是 app-release-unsigned.apk，不是 app-release.apk。
-if [ ! -f "$APK" ] && [ "$PROFILE" = release ]; then
-    unsigned="$ANDROID_PROJECT/app/build/outputs/apk/release/app-release-unsigned.apk"
-    if [ -f "$unsigned" ]; then
-        APK="$unsigned"
-        warn "Release APK 未签名（尚未配置发布签名）。"
-    fi
-fi
+# 未配置正式签名（ANDROID_KEYSTORE_*）时，build.gradle.kts 回退使用 debug keystore 签名，产物仍为 app-release.apk。
 [ -f "$APK" ] || die "找不到 APK：$APK"
 info "APK：${APK}（$(du -h "$APK" | cut -f1)）"
 

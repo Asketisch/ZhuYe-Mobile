@@ -113,7 +113,7 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 - PWA 的语音输入与「二维码分享」依赖浏览器能力，原生端不实现；扫码配对未做（配对方式：粘贴链接、手动输入、`zhuye://add?url=<编码后的配对链接>` 深链）。
 - Token 存于应用私有目录的 `peers.json`（OS 沙箱），未进 Keychain / Keystore。
 - iOS 后台挂起会断 WS，回前台自动重连并重拉快照。
-- 未做 AAB 与发布签名、生物锁、待审批推送通知、英文界面。
+- 未做 AAB、iOS 发布签名、生物锁、待审批推送通知、英文界面。Android Release 默认支持 `ANDROID_KEYSTORE_*` 正式签名，未配置时回退 debug keystore 签名。
 - 修复上游 `/v1/identity` 鉴权、网格发现、SSH 主机管理不在本仓库范围。
 
 ## 文档索引

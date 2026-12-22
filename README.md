@@ -131,7 +131,7 @@ scripts/check.sh            # cargo fmt --check + clippy（--workspace --all-tar
 - 核心逻辑 `crates/zhuye-mobile-core` 不依赖 GUI，可直接 `cargo test -p zhuye-mobile-core`；模拟服务端在
   `crates/zhuye-mobile-core/examples/mock_sidecar/`，覆盖上游全部相关路由与两条 WS。
 - CI（`.github/workflows/ci.yml`）：macOS 跑检查 + iOS 模拟器构建；Ubuntu 跑 Android arm64 构建。
-- 发布预演（`.github/workflows/release.yml`）：Actions 页手动运行 `release`，或推送 `v*` tag。预演构建 Android Release APK 与 iOS 模拟器 Release 包并写校验和；只有 tag 才创建 GitHub Release。当前没有发布签名。
+- 发布预演（`.github/workflows/release.yml`）：Actions 页手动运行 `release`，或推送 `v*` tag。预演构建 Android Release APK 与 iOS 模拟器 Release 包并写校验和；只有 tag 才创建 GitHub Release。Android 配齐 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` Secrets 时使用正式签名，未配置时回退 debug keystore 签名（可直接安装，重跑或切换签名覆盖升级需先卸载旧包）。
 
 ## 仓库结构
 
@@ -154,7 +154,7 @@ ZhuYe-Mobile/
 - 不实现 PWA 的语音输入与浏览器二维码分享；扫码配对未做（粘贴链接 / 手动输入 / `zhuye://` 深链）。
 - Token 存在应用私有目录的 `peers.json`（受系统沙箱保护），未进 Keychain / Keystore。
 - iOS 进入后台会被挂起、WebSocket 断开；回到前台自动重连并重拉快照。
-- 不做 AAB 与发布签名、生物锁、待审批推送通知；界面仅中文。
+- 不做 AAB、iOS 发布签名、生物锁、待审批推送通知；界面仅中文。
 - 真机 arm64 是主要目标；Android 模拟器（arm64-v8a / x86_64）用于调试，gpui-mobile 对其支持有限（已知 issue：Vulkan→GLES 回退、Activity 重建 panic，
   清单已用 `configChanges` 规避重建）。
 

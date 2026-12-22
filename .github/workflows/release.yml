@@ -3,8 +3,8 @@
 # 由 `git push --tags v*` 触发正式发布，或从 Actions 页手动 `workflow_dispatch`
 # 做编译发布预演。预演会打出 Android Release APK 与 iOS 模拟器 Release 包、
 # 校验真机 Rust 库能编过，并生成 SHA256；只有 tag 推送才创建 GitHub Release。
-# 发布平台只有 iOS 与 Android。当前没有发布签名，Android 预演产物是未签名 APK，
-# iOS 预演产物是模拟器 .app，不能当作已签名的上架包。
+# 发布平台只有 iOS 与 Android。Android 已配齐 ANDROID_KEYSTORE_* Secrets 时走正式签名，
+# 未配置时回退 debug keystore 签名以产出可安装的测试包；iOS 预演产物是模拟器 .app，不是签名 IPA。
 
 name: release
 
@@ -29,6 +29,8 @@ jobs:
   android:
     name: Android release APK (arm64-v8a)
     runs-on: ubuntu-latest
+    outputs:
+      signing_mode: ${{ steps.signing.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
 
@@ -68,20 +70,59 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare Android signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
+              echo "FAIL: 已配置 ANDROID_KEYSTORE_BASE64，但缺少密码或别名 Secret。" >&2
+              exit 1
+            fi
+            ks_path="${RUNNER_TEMP}/zhuye-release.keystore"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${ks_path}"
+            chmod 600 "${ks_path}"
+            echo "ANDROID_KEYSTORE_PATH=${ks_path}" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "已启用 Android 正式签名。"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，回退使用 debug keystore 签名（每次运行签名可能不同，覆盖升级需先卸载旧包）。"
+          fi
+
       - name: Build Android release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: scripts/build-android.sh --release --no-run --abis arm64-v8a
+
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          apk="platform/android/gradle/app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          apksigner="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -1)"
+          test -x "$apksigner"
+          "$apksigner" verify --verbose "$apk"
 
       - name: Stage Android artifact
         run: |
           set -euo pipefail
           mkdir -p dist
           apk="platform/android/gradle/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$apk" ]; then
-            apk="platform/android/gradle/app/build/outputs/apk/release/app-release-unsigned.apk"
-          fi
           test -f "$apk"
           cp "$apk" dist/zhuye-mobile-android-arm64.apk
           ls -lh dist
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zhuye-release.keystore"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -156,6 +197,8 @@ jobs:
           merge-multiple: true
 
       - name: Write checksums and preview summary
+        env:
+          SIGNING_MODE: ${{ needs.android.outputs.signing_mode }}
         run: |
           set -euo pipefail
           ls -la release-assets
@@ -166,10 +209,15 @@ jobs:
             sha256sum -- * > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
+          if [ "${SIGNING_MODE}" = "release" ]; then
+            android_note="正式签名 arm64 Release APK"
+          else
+            android_note="debug keystore 测试签名 arm64 Release APK（可直接安装；未配置正式签名 Secrets，后续换正式签名或重跑覆盖升级时需先卸载旧包）"
+          fi
           {
             echo "## 发布预演"
             echo
-            echo "- Android：未签名 arm64 Release APK（尚未配置发布签名）"
+            echo "- Android：${android_note}"
             echo "- iOS：模拟器 Release .app；真机只验证了 Release 静态库，没有签名 IPA"
             echo
             echo '```'
