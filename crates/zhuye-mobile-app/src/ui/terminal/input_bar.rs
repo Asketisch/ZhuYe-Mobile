@@ -18,9 +18,11 @@ pub(super) enum Key {
     Arrow(&'static [u8]),
     /// 本地清屏，不发给桌面端。
     Clear,
+    /// 复制可见区域文本（含滚动回看位置）到剪贴板，不发给桌面端。
+    CopyScreen,
 }
 
-/// 与 PWA 的快捷键一致，另外补了左右方向键。
+/// 与 PWA 的快捷键一致，另外补了左右方向键与复制。
 const KEYS: &[(&str, &str, Key)] = &[
     ("term-key-ctrl-c", "Ctrl+C", Key::Raw(b"\x03")),
     ("term-key-ctrl-d", "Ctrl+D", Key::Raw(b"\x04")),
@@ -30,6 +32,7 @@ const KEYS: &[(&str, &str, Key)] = &[
     ("term-key-down", "↓", Key::Arrow(b"\x1b[B")),
     ("term-key-left", "←", Key::Arrow(b"\x1b[D")),
     ("term-key-right", "→", Key::Arrow(b"\x1b[C")),
+    ("term-key-copy", "复制", Key::CopyScreen),
     ("term-key-clear", "清屏", Key::Clear),
 ];
 
@@ -49,12 +52,14 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
     let input = view.input.clone();
     let empty = input.read(cx).value().trim().is_empty();
     let keys = KEYS.iter().map(|(id, label, key)| {
+        // 「复制」只作用于本地可见缓冲，断开时也可用；其余键需要连接。
+        let local_only = matches!(key, Key::CopyScreen | Key::Clear);
         div().flex_none().child(
             Button::new(*id)
                 .outline()
                 .small()
                 .label(*label)
-                .disabled(!connected)
+                .disabled(!connected && !local_only)
                 .on_click(cx.listener(move |this, _, _, cx| this.send_key(*key, cx))),
         )
     });
@@ -69,13 +74,14 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
         .border_t_1()
         .border_color(theme.border)
         .child(
+            // 快捷键多到一行放不下（手机宽度约 390–412pt）：自动换行而不是横向滚动，
+            // 保证「复制」「清屏」这类常用键不需要横向滑动就能点到。
             div()
-                .id("term-keys")
                 .flex_none()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .gap_1p5()
-                .overflow_x_scroll()
                 .py_0p5()
                 .children(keys),
         )

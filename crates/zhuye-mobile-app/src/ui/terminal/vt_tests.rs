@@ -116,3 +116,24 @@ fn cursor_style_follows_escapes() {
     vt.feed("\x1b[?25l");
     assert!(!vt.term().mode().contains(TermMode::SHOW_CURSOR));
 }
+
+#[test]
+fn visible_text_returns_the_viewport_with_scrollback() {
+    let mut vt = Vt::new(Size { cols: 20, rows: 3 });
+    // 最后一行不带换行，光标停在 L6 上，可见区正好是 L4..L6。
+    for i in 1..=5 {
+        vt.feed(&format!("L{i}\r\n"));
+    }
+    vt.feed("L6");
+    let text = vt.visible_text();
+    assert!(text.contains("L4"));
+    assert!(text.contains("L5"));
+    assert!(text.contains("L6"));
+    assert!(!text.contains("L1"));
+
+    // 回滚到顶部：可见区变成最前面的行。
+    vt.scroll(10_000);
+    let top = vt.visible_text();
+    assert!(top.starts_with("L1"));
+    assert!(!top.contains("L6"));
+}

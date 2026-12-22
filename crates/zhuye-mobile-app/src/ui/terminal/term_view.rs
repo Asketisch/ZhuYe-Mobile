@@ -225,6 +225,16 @@ impl TerminalView {
                 cx.notify();
                 return;
             }
+            Key::CopyScreen => {
+                let text = self.vt.borrow().visible_text();
+                let result = platform::clipboard_write(&text);
+                self.app.update(cx, |app, cx| match result {
+                    Ok(()) => app.toast(crate::state::ToastLevel::Success, "已复制可见区域", cx),
+                    Err(e) => app.toast(crate::state::ToastLevel::Error, e, cx),
+                });
+                cx.notify();
+                return;
+            }
             Key::Raw(bytes) => bytes.to_vec(),
             Key::Arrow(seq) => {
                 // `CSI A` → `SS3 A`：应用光标模式下方向键用 `\x1bO` 前缀。

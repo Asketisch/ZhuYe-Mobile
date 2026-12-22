@@ -4,7 +4,7 @@
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Point;
-use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::term::{Config, Term, TermMode, cell};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
 /// 回滚缓冲的行数上限。
@@ -105,6 +105,33 @@ impl Vt {
     pub(super) fn clear_screen(&mut self) {
         self.term.grid_mut().clear_history();
         self.feed("\x1b[2J\x1b[H");
+    }
+
+    /// 可见区域（含滚动回看位置）的纯文本，供「复制」使用。
+    /// 宽字符的占位格不产出；每行去掉尾部空白，整体去掉首尾空行。
+    pub(super) fn visible_text(&self) -> String {
+        let grid = self.term.grid();
+        let offset = grid.display_offset();
+        let rows = self.size.rows;
+        let mut lines: Vec<String> = vec![String::new(); rows];
+        for indexed in grid.display_iter() {
+            let row = (indexed.point.line.0 + offset as i32) as usize;
+            let Some(line) = lines.get_mut(row) else {
+                break;
+            };
+            let cell = indexed.cell;
+            // 宽字符后面的占位格不产出文本，避免出现多余空格。
+            if cell.flags.contains(cell::Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            line.push(cell.c);
+        }
+        let joined = lines
+            .iter()
+            .map(|line| line.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n");
+        joined.trim_matches('\n').to_owned()
     }
 }
 

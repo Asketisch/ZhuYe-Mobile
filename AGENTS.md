@@ -87,7 +87,9 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
   `/v1/search` 默认上限 200、PWA 请求 40 条（本端请求 200，页面最多显示 200）。
 - PWA 对齐的行为细节：审批按钮「批准一次 / 本会话允许 / 拒绝」（拒绝原因默认「用户在移动端拒绝」）；选择题每题一个
   「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；request id 放在 op 内部；
-  终端快捷栏 Ctrl+C `\x03`、Ctrl+D `\x04`、Esc `\x1b`、Tab `\t`、↑ `\x1b[A`、↓ `\x1b[B`（备用屏下方向键滚动）。
+  终端快捷栏 Ctrl+C `\x03`、Ctrl+D `\x04`、Esc `\x1b`、Tab `\t`、↑ `\x1b[A`、↓ `\x1b[B`、←/→（备用屏下方向键滚动）。
+  在 PWA 基础上补了 ←/→、复制（`Vt::visible_text` 取可见区文本写入剪贴板，本地操作不发桌面端）与清屏；快捷键行
+  用 `flex_wrap` 换行，窄屏不横向溢出。聊天里助手回复、思考过程、工具参数/输出都有复制按钮。
 
 ## 平台层备忘
 

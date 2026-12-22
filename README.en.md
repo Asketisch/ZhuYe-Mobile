@@ -21,12 +21,12 @@ operation goes to the desktop's `zhuye-remote-host` (the sidecar of the `remote-
   interrupt, compact, rename, cycle permission mode. Pending interactions: tool/hook approvals (approve once / allow for
   session / deny), plan approval, questions (single/multi select plus a per-question custom note, skippable), free-form
   input, MCP elicitation. The WS reconnects with exponential backoff and re-syncs the snapshot; returning to the
-  foreground refreshes the current screen.
+  foreground refreshes the current screen. Assistant replies, thinking text and tool args/output have one-tap copy.
 - **Workspace** — file browser (`max_depth: 1`, drill-down), preview, in-place edit and save when writable; content search
   (up to 200 hits); Git status (colored porcelain codes), working-tree diff, stage/unstage, commit, recent log.
 - **Terminal** — VT parsing and a custom-drawn monospace grid built on `alacritty_terminal` (16/256/true color, bold,
   italic, underline, inverse, wide characters, scrollback, alternate screen, cursor styles). PTY WebSocket with automatic
-  `Resize`, line input plus a quick-key bar (Ctrl+C, Ctrl+D, Esc, Tab, arrows, clear) and reconnect.
+  `Resize`, line input plus a quick-key bar (Ctrl+C, Ctrl+D, Esc, Tab, arrows, copy visible screen, clear) and reconnect.
 - **Mobile UX** — the Android system back key collapses the keyboard, pops navigation, and moves the app to the
   background at the root; layout avoids notches, the home indicator and the soft keyboard.
 

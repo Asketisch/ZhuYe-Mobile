@@ -14,6 +14,31 @@ use crate::ui::{error_box, pill};
 const CLIP_CHARS: usize = 4000;
 
 impl ChatView {
+    /// 复制任意文本到剪贴板并轻提示。
+    pub(super) fn copy_text(&self, text: &str, cx: &mut Context<Self>) {
+        let result = crate::platform::clipboard_write(text);
+        self.app.update(cx, |app, cx| match result {
+            Ok(()) => app.toast(crate::state::ToastLevel::Success, "已复制", cx),
+            Err(e) => app.toast(crate::state::ToastLevel::Error, e, cx),
+        });
+    }
+
+    /// 行内的小复制按钮。
+    fn copy_button(
+        &self,
+        id: impl Into<ElementId>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Button::new(id.into())
+            .ghost()
+            .small()
+            .icon(IconName::Copy)
+            .accessibility_label("复制")
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_text(&text, cx)))
+            .into_any_element()
+    }
+
     pub(super) fn render_row(
         &mut self,
         ix: usize,
@@ -37,15 +62,20 @@ impl ChatView {
                 if text.is_empty() {
                     div().into_any_element()
                 } else {
+                    // 助手回复右侧放一个复制按钮：复制的是 markdown 原文。
                     div()
                         .w_full()
                         .px_1()
+                        .flex()
+                        .items_start()
+                        .gap_1()
                         .child(
                             TextView::markdown(("assistant", ix), text.clone())
                                 .w_full()
                                 .min_w_0()
                                 .text_base(),
                         )
+                        .child(self.copy_button(("copy-msg", ix), text.clone(), cx))
                         .into_any_element()
                 }
             }
@@ -105,6 +135,7 @@ impl ChatView {
                         .text_color(theme.muted_foreground)
                         .child(clip(text, CLIP_CHARS)),
                 )
+                .child(self.copy_button(("copy-think", ix), text.to_owned(), cx))
             })
             .into_any_element()
     }
@@ -201,10 +232,36 @@ impl ChatView {
                                 .px_3()
                                 .pb_3()
                                 .when(!args.is_empty(), |d| {
-                                    d.child(tool_section(ix, "参数", args, theme))
+                                    d.child(tool_section(
+                                        ix,
+                                        "参数",
+                                        args,
+                                        theme,
+                                        self.copy_button(
+                                            (
+                                                ElementId::from(("tool-copy", ix)),
+                                                SharedString::from("参数"),
+                                            ),
+                                            args.clone(),
+                                            cx,
+                                        ),
+                                    ))
                                 })
                                 .when(!output.is_empty(), |d| {
-                                    d.child(tool_section(ix, "输出", output, theme))
+                                    d.child(tool_section(
+                                        ix,
+                                        "输出",
+                                        output,
+                                        theme,
+                                        self.copy_button(
+                                            (
+                                                ElementId::from(("tool-copy", ix)),
+                                                SharedString::from("输出"),
+                                            ),
+                                            output.clone(),
+                                            cx,
+                                        ),
+                                    ))
                                 }),
                         )
                     }),
@@ -256,6 +313,7 @@ fn tool_section(
     name: &'static str,
     text: &str,
     theme: &gpui_kit::component::Theme,
+    copy: AnyElement,
 ) -> AnyElement {
     let id: ElementId = (
         ElementId::from(("tool-section", ix)),
@@ -268,9 +326,16 @@ fn tool_section(
         .gap_1()
         .child(
             div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(name),
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(name),
+                )
+                .child(copy),
         )
         .child(
             div()
