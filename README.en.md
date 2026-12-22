@@ -118,6 +118,8 @@ scripts/check.sh   # cargo fmt --check + clippy (--workspace --all-targets) + ca
 
 Conventions, invariants, protocol notes and platform hints are in [AGENTS.md](AGENTS.md) (Chinese).
 CI (`.github/workflows/ci.yml`): macOS runs checks + iOS simulator build; Ubuntu builds Android arm64.
+Release dry-run (`.github/workflows/release.yml`): run `release` manually from Actions, or push a `v*` tag.
+The dry-run builds an Android release APK and an iOS simulator release bundle and writes checksums; only a tag creates a GitHub Release. Release signing is not configured yet.
 
 ## Known limitations
 

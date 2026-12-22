@@ -57,6 +57,7 @@ scripts/bootstrap-env.sh
 scripts/build-android.sh --emulator --screenshot /tmp/android.png
 # 构建 iOS（模拟器无需签名；真机需 Xcode 团队，或 DEVELOPMENT_TEAM=XXXXXXXXXX）
 scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
+# 发布预演：GitHub Actions 手动运行 release，或推送 v* tag（见 .github/workflows/release.yml）
 ```
 
 ## 验证种子（macOS 预览与自动化截图）

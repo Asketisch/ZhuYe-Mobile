@@ -15,7 +15,9 @@ env:
 jobs:
   macos:
     name: Lint, test & iOS simulator build
-    runs-on: macos-14
+    # macos-14 在本仓库会被解析成不受支持的 macos-14-arm64，任务直接取消。
+    # 与 ZhuYe-Desktop 一样使用 macos-latest。
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 

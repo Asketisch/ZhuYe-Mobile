@@ -132,6 +132,7 @@ scripts/check.sh            # cargo fmt --check + clippy（--workspace --all-tar
 - 核心逻辑 `crates/zhuye-mobile-core` 不依赖 GUI，可直接 `cargo test -p zhuye-mobile-core`；模拟服务端在
   `crates/zhuye-mobile-core/examples/mock_sidecar/`，覆盖上游全部相关路由与两条 WS。
 - CI（`.github/workflows/ci.yml`）：macOS 跑检查 + iOS 模拟器构建；Ubuntu 跑 Android arm64 构建。
+- 发布预演（`.github/workflows/release.yml`）：Actions 页手动运行 `release`，或推送 `v*` tag。预演构建 Android Release APK 与 iOS 模拟器 Release 包并写校验和；只有 tag 才创建 GitHub Release。当前没有发布签名。
 
 ## 仓库结构
 
