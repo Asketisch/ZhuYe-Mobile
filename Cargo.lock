@@ -8515,6 +8515,7 @@ dependencies = [
  "gpui-kit",
  "gpui-kit-native-http",
  "gpui-mobile",
+ "jni 0.22.5",
  "log",
  "protocol",
  "reqwest",
