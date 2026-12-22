@@ -1,81 +1,107 @@
 //! Git 页的行级渲染：分支卡片、改动条目（可展开 diff）、提交记录。
 
-use gpui::{AnyElement, App, Context, div, prelude::*};
+use gpui::{AnyElement, App, Context, div, prelude::*, px, relative};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt, Theme};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt};
 use zhuye_mobile_core::protocol::{GitLogEntry, GitStatusEntry};
 
 use super::GitView;
-use crate::ui::keyed;
+use crate::theme;
 use crate::ui::workspace::diff::{
     DiffLineKind, FileDiff, StatusTone, sections_for, status_code, status_tone,
 };
-use crate::ui::{pill, relative_time};
+use crate::ui::{card, code_surface, icon_tile, keyed, pill, relative_time};
 
-/// 分支名、上游与领先 / 落后，以及刷新按钮。
+/// 分支名、上游与领先 / 落后，以及右上角刷新图标按钮。
 pub(super) fn branch_card(view: &GitView, cx: &mut Context<GitView>) -> AnyElement {
-    let theme = cx.theme().clone();
+    let p = theme::palette();
+    let mono = cx.theme().mono_font_family.clone();
     let Some(status) = view.loaded.as_ref().map(|loaded| &loaded.status) else {
         return div().into_any_element();
     };
-    let ahead = (status.ahead > 0).then(|| pill(format!("领先 {}", status.ahead), theme.success));
-    let behind =
-        (status.behind > 0).then(|| pill(format!("落后 {}", status.behind), theme.warning));
+    let ahead = (status.ahead > 0).then(|| pill(format!("↑ {}", status.ahead), p.ok));
+    let behind = (status.behind > 0).then(|| pill(format!("↓ {}", status.behind), p.warn));
     let pills: Vec<AnyElement> = status
         .upstream
         .iter()
-        .map(|upstream| pill(upstream.clone(), theme.muted_foreground))
+        .map(|upstream| pill(upstream.clone(), p.fg_3))
         .chain(ahead)
         .chain(behind)
         .collect();
-    div()
-        .w_full()
-        .flex()
-        .items_start()
-        .gap_2()
+    card(cx)
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap_1()
+                .items_center()
+                .gap(px(12.0))
+                .child(icon_tile(
+                    Icon::new(IconName::Github).small(),
+                    p.ok.opacity(0.14),
+                    p.ok,
+                    38.0,
+                ))
                 .child(
-                    div().text_sm().font_semibold().truncate().child(
-                        status
-                            .branch
-                            .clone()
-                            .unwrap_or_else(|| "（游离 HEAD）".into()),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .font_family(mono)
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(p.fg)
+                                .truncate()
+                                .child(
+                                    status
+                                        .branch
+                                        .clone()
+                                        .unwrap_or_else(|| "（游离 HEAD）".into()),
+                                ),
+                        )
+                        .when(!pills.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(pills),
+                            )
+                        }),
                 )
-                .child(div().flex().flex_row().flex_wrap().gap_1().children(pills)),
-        )
-        .child(
-            Button::new("git-refresh")
-                .ghost()
-                .small()
-                .icon(IconName::RefreshCw)
-                .accessibility_label("刷新")
-                .disabled(view.loading)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                .child(
+                    Button::new("git-refresh")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label("刷新")
+                        .disabled(view.loading)
+                        .loading(view.loading)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                ),
         )
         .into_any_element()
 }
 
-/// 一条改动：状态码、路径、行数、暂存按钮；点正文展开该文件的 diff。
+/// 一条改动（位于分组卡片内）：状态码、等宽路径、增删行数、暂存按钮；点正文展开 diff。
 pub(super) fn entry_row(
     view: &GitView,
     entry: &GitStatusEntry,
     writable: bool,
     cx: &mut Context<GitView>,
 ) -> AnyElement {
-    let theme = cx.theme().clone();
+    let p = theme::palette();
+    let mono = cx.theme().mono_font_family.clone();
     let code = status_code(&entry.status);
     let color = match status_tone(code) {
-        StatusTone::Added => theme.success,
-        StatusTone::Modified => theme.warning,
-        StatusTone::Deleted | StatusTone::Conflict => theme.danger,
-        StatusTone::Renamed | StatusTone::Untracked => theme.info,
+        StatusTone::Added => p.ok,
+        StatusTone::Modified => p.warn,
+        StatusTone::Deleted | StatusTone::Conflict => p.danger,
+        StatusTone::Renamed | StatusTone::Untracked => p.info,
     };
     let diffs = view
         .loaded
@@ -88,10 +114,6 @@ pub(super) fn entry_row(
         Some(old) if !old.is_empty() => format!("{old} → {}", entry.path),
         _ => entry.path.clone(),
     };
-    let stat = match (entry.added, entry.removed) {
-        (0, 0) => None,
-        (added, removed) => Some(format!("+{added} −{removed}")),
-    };
     let staged = entry.staged;
     let toggle_path = entry.path.clone();
     let stage_path = entry.path.clone();
@@ -99,12 +121,14 @@ pub(super) fn entry_row(
         .w_full()
         .flex()
         .flex_col()
-        .gap_1()
         .child(
             div()
+                .min_h(px(44.0))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(6.0))
                 .child(
                     div()
                         .id(keyed("git-entry", entry.path.clone()))
@@ -112,21 +136,43 @@ pub(super) fn entry_row(
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .p_1()
-                        .rounded(theme.radius)
+                        .gap(px(8.0))
+                        .p(px(4.0))
+                        .rounded(px(8.0))
                         .cursor_pointer()
-                        .hover(|style| style.bg(theme.accent))
+                        .hover(|style| style.bg(p.surface_2))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_path, cx)))
                         .child(pill(code, color))
-                        .child(div().flex_1().min_w_0().text_sm().truncate().child(title))
-                        .children(stat.map(|stat| {
+                        .child(
                             div()
-                                .flex_none()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono.clone())
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(stat)
-                        }))
+                                .text_color(p.fg)
+                                .truncate()
+                                .child(title),
+                        )
+                        .when(entry.added > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(p.ok)
+                                    .child(format!("+{}", entry.added)),
+                            )
+                        })
+                        .when(entry.removed > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(p.danger)
+                                    .child(format!("−{}", entry.removed)),
+                            )
+                        })
                         .when(has_diff, |d| {
                             d.child(
                                 Icon::new(if expanded {
@@ -134,8 +180,9 @@ pub(super) fn entry_row(
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .small()
-                                .text_color(theme.muted_foreground),
+                                .xsmall()
+                                .flex_none()
+                                .text_color(p.fg_4),
                             )
                         }),
                 )
@@ -143,8 +190,8 @@ pub(super) fn entry_row(
                     d.child(
                         Button::new(keyed("git-stage", stage_path.clone()))
                             .ghost()
-                            .small()
-                            .label(if staged { "取消暂存" } else { "暂存" })
+                            .xsmall()
+                            .label(if staged { "取消" } else { "暂存" })
                             .disabled(view.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_staged(stage_path.clone(), staged, cx)
@@ -153,41 +200,49 @@ pub(super) fn entry_row(
                 }),
         )
         .when(expanded, |d| {
-            d.child(if has_diff {
-                diff_panel(&entry.path, &diffs, &theme)
+            d.child(div().px(px(10.0)).pb(px(10.0)).child(if has_diff {
+                diff_panel(&entry.path, &diffs, mono)
             } else {
                 div()
-                    .ml_6()
+                    .px(px(6.0))
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(p.fg_4)
                     .child("桌面端没有返回这个文件的改动内容")
                     .into_any_element()
-            })
+            }))
         })
         .into_any_element()
 }
 
-/// 按文件着色显示 diff：保留增删、上下文、块头及说明行，支持横向滚动避免窄屏挤压。
-fn diff_panel(path: &str, sections: &[&FileDiff], theme: &Theme) -> AnyElement {
+/// 凹陷 `#151514` Diff 面板：增删行 14% 柔和底色，12px 等宽字体与横向滚动。
+fn diff_panel(path: &str, sections: &[&FileDiff], mono: gpui::SharedString) -> AnyElement {
+    let p = theme::palette();
     let lines: Vec<AnyElement> = sections
         .iter()
         .flat_map(|section| section.lines.iter())
         .filter(|line| line.kind != DiffLineKind::Meta)
         .map(|line| {
             let (marker, color, tint) = match line.kind {
-                DiffLineKind::Add => ("+", theme.success, Some(theme.success)),
-                DiffLineKind::Remove => ("-", theme.danger, Some(theme.danger)),
-                DiffLineKind::Hunk => ("@@", theme.info, None),
-                DiffLineKind::Note => ("·", theme.muted_foreground, None),
-                DiffLineKind::Context => ("", theme.foreground, None),
-                DiffLineKind::Meta => ("", theme.muted_foreground, None),
+                DiffLineKind::Add => ("+", p.diff_add, Some(p.diff_add)),
+                DiffLineKind::Remove => ("-", p.diff_del, Some(p.diff_del)),
+                DiffLineKind::Hunk => ("@@", p.info, Some(p.info.opacity(0.6))),
+                DiffLineKind::Note => ("·", p.fg_4, None),
+                DiffLineKind::Context => ("", p.fg_2, None),
+                DiffLineKind::Meta => ("", p.fg_4, None),
             };
             div()
                 .flex()
                 .items_start()
-                .px_2()
-                .when_some(tint, |d, tint| d.bg(tint.opacity(0.12)))
-                .child(div().flex_none().w_5().text_color(color).child(marker))
+                .px(px(8.0))
+                .py(px(1.0))
+                .when_some(tint, |d, tint| d.bg(tint.opacity(0.14)))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(18.0))
+                        .text_color(color)
+                        .child(marker),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -198,55 +253,65 @@ fn diff_panel(path: &str, sections: &[&FileDiff], theme: &Theme) -> AnyElement {
                 .into_any_element()
         })
         .collect();
-    div()
-        .id(keyed("git-diff", path.to_owned()))
-        .ml_4()
-        .p_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .font_family(theme.mono_font_family.clone())
-        .text_size(theme.mono_font_size)
-        .overflow_x_scroll()
-        .flex()
-        .flex_col()
-        .children(lines)
+    code_surface()
+        .overflow_hidden()
+        .child(
+            div()
+                .id(keyed("git-diff", path.to_owned()))
+                .w_full()
+                .py(px(6.0))
+                .font_family(mono)
+                .text_size(px(12.0))
+                .line_height(relative(1.45))
+                .overflow_x_scroll()
+                .flex()
+                .flex_col()
+                .children(lines),
+        )
         .into_any_element()
 }
 
-/// 一条提交记录。
+/// 分组容器内的一条提交记录。
 pub(super) fn log_row(entry: &GitLogEntry, cx: &App) -> AnyElement {
-    let theme = cx.theme();
+    let p = theme::palette();
+    let mono = cx.theme().mono_font_family.clone();
     div()
         .w_full()
         .flex()
         .items_start()
-        .gap_2()
-        .p_3()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar)
-        .child(pill(entry.short_hash.clone(), theme.info))
+        .gap(px(10.0))
+        .px(px(14.0))
+        .py(px(11.0))
+        .child(
+            div()
+                .flex_none()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .bg(p.accent_bg)
+                .font_family(mono)
+                .text_size(px(11.0))
+                .text_color(p.accent)
+                .child(entry.short_hash.clone()),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_0p5()
-                .child(div().text_sm().child(entry.subject.clone()))
+                .gap(px(3.0))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            entry.author,
-                            relative_time(entry.timestamp)
-                        )),
-                ),
+                        .text_sm()
+                        .text_color(p.fg)
+                        .child(entry.subject.clone()),
+                )
+                .child(div().text_xs().text_color(p.fg_4).child(format!(
+                    "{} · {}",
+                    entry.author,
+                    relative_time(entry.timestamp)
+                ))),
         )
         .into_any_element()
 }

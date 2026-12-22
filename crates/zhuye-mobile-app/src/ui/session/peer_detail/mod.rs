@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 mod sections;
+mod sessions;
 
 use gpui::{App, Context, Entity, EventEmitter, Window, prelude::*};
-use gpui_kit::component::{Disableable, Sizable, button::Button};
+use gpui_kit::component::{Sizable, button::Button};
 use zhuye_mobile_core::{
     MobileError, PeerClient,
     protocol::{BootstrapInfo, LiveSessionSummary, SharedWorkspaceEntry, StatusInfo},
@@ -355,19 +356,6 @@ impl Render for PeerDetailView {
             return page;
         };
         page.child(self.header(&loaded, cx))
-            .child(
-                Button::new("peer-refresh")
-                    .outline()
-                    .small()
-                    .disabled(self.loading)
-                    .loading(self.loading)
-                    .label(if self.loading {
-                        "刷新中…"
-                    } else {
-                        "刷新"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
             .child(section_title("工作区", cx))
             .child(self.workspace_bar(&loaded, cx))
             .child(self.tools(&loaded, cx))

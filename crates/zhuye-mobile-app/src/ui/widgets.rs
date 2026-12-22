@@ -1,33 +1,119 @@
 //! 共用小部件与格式化工具：页面容器、卡片、标签、提示块、等宽文本与相对时间。
 
-use gpui::{AnyElement, App, Div, ElementId, Hsla, SharedString, Stateful, div, prelude::*};
+use gpui::{AnyElement, App, Div, ElementId, Hsla, SharedString, Stateful, div, prelude::*, px};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
 
-/// 页面外层：可滚动、带内边距的纵向容器。`id` 需在窗口内唯一（同一时刻只渲染栈顶一屏）。
+use crate::theme::{self, CARD_RADIUS, HEADER_H, PAGE_PAD_X, TILE_RADIUS};
+
+/// 页面外层：可滚动、带统一水平边距的纵向容器。`id` 需在窗口内唯一（同一时刻只渲染栈顶一屏）。
 pub fn page(id: &'static str) -> Stateful<Div> {
+    let p = theme::palette();
     div()
         .id(id)
         .size_full()
         .overflow_y_scroll()
-        .p_4()
+        .px(px(PAGE_PAD_X))
+        .py(px(14.0))
         .flex()
         .flex_col()
         .gap_3()
+        .bg(p.bg)
 }
 
-/// 卡片容器。
-pub fn card(cx: &App) -> Div {
+/// 单层统一顶栏容器（48px 高，`#232322` 背景 + 底部细分隔线）。
+pub fn header_bar() -> Div {
+    let p = theme::palette();
+    div()
+        .w_full()
+        .h(px(HEADER_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .bg(p.bg_2)
+        .border_b_1()
+        .border_color(p.line_subtle)
+}
+
+/// 卡片容器（Warm Graphite 抬升层 + 细描边）。
+pub fn card(_cx: &App) -> Div {
+    let p = theme::palette();
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(cx.theme().radius_lg)
+        .gap(px(10.0))
+        .p(px(14.0))
+        .rounded(px(CARD_RADIUS))
         .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().sidebar)
+        .border_color(p.line_subtle)
+        .bg(p.surface)
+}
+
+/// 无内边距的分组列表容器，内部子行用 [`hairline_divider`] 分隔。
+pub fn grouped_card() -> Div {
+    let p = theme::palette();
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(p.line_subtle)
+        .bg(p.surface)
+}
+
+/// 卡片内部 1px 细分隔线。
+pub fn hairline_divider() -> AnyElement {
+    let p = theme::palette();
+    div()
+        .w_full()
+        .h(px(1.0))
+        .flex_none()
+        .bg(p.line_subtle)
+        .into_any_element()
+}
+
+/// 凹陷代码 / 终端 / Diff 表面容器。
+pub fn code_surface() -> Div {
+    let p = theme::palette();
+    div()
+        .w_full()
+        .min_w_0()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(p.term_line)
+        .bg(p.term_bg)
+}
+
+/// 圆形状态圆点。
+pub fn status_dot(color: Hsla, size: f32) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .rounded_full()
+        .bg(color)
+        .into_any_element()
+}
+
+/// 圆角图标磁贴（设备头像、工作区快捷入口等）。
+pub fn icon_tile(icon: Icon, bg: Hsla, fg: Hsla, size: f32) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(TILE_RADIUS))
+        .bg(bg)
+        .text_color(fg)
+        .child(icon)
+        .into_any_element()
 }
 
 /// 带字符串键的元素 id。`ElementId` 不接受 `(&str, String)`，但接受 `(ElementId, SharedString)`。
@@ -35,13 +121,15 @@ pub fn keyed(prefix: &'static str, key: impl Into<SharedString>) -> ElementId {
     (ElementId::from(prefix), key.into()).into()
 }
 
-/// 小节标题。
-pub fn section_title(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+/// 小节标题（克制的 12px 暖灰标签）。
+pub fn section_title(text: impl Into<SharedString>, _cx: &App) -> AnyElement {
+    let p = theme::palette();
     div()
         .mt_1()
-        .text_sm()
+        .px(px(2.0))
+        .text_xs()
         .font_semibold()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(p.fg_4)
         .child(text.into())
         .into_any_element()
 }
@@ -51,57 +139,74 @@ pub fn scan_qr_icon() -> Icon {
     Icon::empty().path(gpui_kit::assets::IconName::ScanQrCode.path())
 }
 
-/// 彩色标签（状态、槽位等）。
+/// 柔和彩色胶囊标签（状态、槽位、鉴权状态等），去边框更轻盈。
 pub fn pill(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div()
         .px_2()
         .py_0p5()
         .rounded_full()
         .flex_none()
-        .text_xs()
+        .text_size(px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .bg(color.opacity(0.18))
+        .bg(color.opacity(0.14))
         .text_color(color)
         .child(text.into())
         .into_any_element()
 }
 
-/// 错误提示块。
-pub fn error_box(message: impl Into<SharedString>, cx: &App) -> AnyElement {
+/// 错误提示块（浅红底 + 细红边 + 左侧图标）。
+pub fn error_box(message: impl Into<SharedString>, _cx: &App) -> AnyElement {
+    let p = theme::palette();
     div()
         .w_full()
         .flex()
         .items_start()
         .gap_2()
-        .p_3()
-        .rounded(cx.theme().radius_lg)
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
         .border_1()
-        .border_color(cx.theme().danger)
+        .border_color(p.danger.opacity(0.45))
+        .bg(p.danger.opacity(0.10))
         .text_sm()
-        .text_color(cx.theme().danger)
+        .text_color(p.danger)
         .child(Icon::new(IconName::CircleAlert).small())
         .child(div().flex_1().min_w_0().child(message.into()))
         .into_any_element()
 }
 
-/// 居中的空状态提示。
-pub fn empty_hint(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+/// 轻盈克制的居中空状态提示。
+pub fn empty_hint(text: impl Into<SharedString>, _cx: &App) -> AnyElement {
+    let p = theme::palette();
     div()
         .w_full()
-        .py_8()
+        .py(px(28.0))
         .flex()
         .flex_col()
         .items_center()
         .gap_2()
         .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(IconName::Inbox).large())
+        .text_color(p.fg_4)
+        .child(
+            div()
+                .w(px(36.0))
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(p.surface_2)
+                .text_color(p.fg_4)
+                .child(Icon::new(IconName::Inbox).small()),
+        )
         .child(div().px_4().text_center().child(text.into()))
         .into_any_element()
 }
 
 /// 加载中：转圈 + 文本。
-pub fn loading_row(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub fn loading_row(text: impl Into<SharedString>, _cx: &App) -> AnyElement {
+    let p = theme::palette();
     div()
         .w_full()
         .flex()
@@ -109,7 +214,7 @@ pub fn loading_row(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .gap_2()
         .py_2()
         .text_sm()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(p.fg_3)
         .child(Spinner::new().small())
         .child(div().child(text.into()))
         .into_any_element()
@@ -117,12 +222,13 @@ pub fn loading_row(text: impl Into<SharedString>, cx: &App) -> AnyElement {
 
 /// 等宽文本块（参数、输出、源码）。
 pub fn mono_block(text: impl Into<SharedString>, cx: &App) -> Div {
+    let p = theme::palette();
     div()
         .w_full()
         .min_w_0()
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(cx.theme().mono_font_size)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(p.fg_2)
         .child(text.into())
 }
 

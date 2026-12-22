@@ -3,19 +3,21 @@
 //! 链接形如 `http(s)://主机:端口/mobile?token=…`，解析规则见 core 的 `parse_pairing_input`
 //! （与桌面端 `p2p/probe.rs#normalize_manual_base_url` 一致）。
 
-use gpui::{AnyElement, App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*};
+use gpui::{App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Sizable,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    Disableable, IconName, Sizable,
+    input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use zhuye_mobile_core::{
     PairingDraft, PeerClient, PeerConfig, http::ProbeReport, pairing::parse_pairing_input,
 };
 
+use super::add_peer_cards::{draft_box, field_row, report_box, scan_hero_card};
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
-use crate::ui::{card, error_box, page, scan_qr_icon, section_title};
+use crate::theme;
+use crate::ui::{card, error_box, grouped_card, hairline_divider, page, section_title};
 
 /// 一次「测试连接」的结果。
 type Report = Result<ProbeReport, String>;
@@ -199,14 +201,14 @@ impl AddPeerView {
         }
     }
 
-    fn start_scan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_scan(&mut self, cx: &mut Context<Self>) {
         if let Err(err) = platform::start_qr_scan() {
             self.app
                 .update(cx, |app, cx| app.toast(ToastLevel::Error, err, cx));
         }
     }
 
-    fn clear_saved_token(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_saved_token(&mut self, cx: &mut Context<Self>) {
         self.keep_existing_token = false;
         self.probe_seq = self.probe_seq.wrapping_add(1);
         self.testing = false;
@@ -306,61 +308,48 @@ impl EventEmitter<Nav> for AddPeerView {}
 
 impl Render for AddPeerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
         let effective = self.effective_draft(cx);
         let can_save = effective.is_some() && !self.testing;
         page("add-peer-page")
-            .child(section_title("扫码或粘贴配对链接", cx))
+            .child(scan_hero_card(cx))
+            .child(section_title("或粘贴配对链接", cx))
             .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.link)))
+                card(cx)
+                    .child(Textarea::new(&self.link).appearance(false))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                Button::new("pair-scan")
-                                    .outline()
-                                    .small()
-                                    .icon(scan_qr_icon())
-                                    .label("扫码")
-                                    .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
-                            )
-                            .child(
-                                Button::new("pair-paste")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .label("粘贴")
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.paste_link(window, cx)
-                                        }),
-                                    ),
-                            ),
+                        div().flex().justify_end().child(
+                            Button::new("pair-paste")
+                                .outline()
+                                .small()
+                                .icon(IconName::Copy)
+                                .label("从剪贴板粘贴")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.paste_link(window, cx)),
+                                ),
+                        ),
                     ),
             )
             .children(self.link_error.clone().map(|msg| error_box(msg, cx)))
             .child(section_title("或手动填写", cx))
             .child(
-                card(cx)
-                    .child(field_row("地址", &self.manual_addr, cx))
-                    .child(field_row("口令", &self.manual_token, cx))
-                    .child(field_row("名称", &self.label, cx)),
+                grouped_card()
+                    .child(field_row("地址", &self.manual_addr))
+                    .child(hairline_divider())
+                    .child(field_row("口令", &self.manual_token))
+                    .child(hairline_divider())
+                    .child(field_row("名称", &self.label)),
             )
             .children(
                 effective
                     .as_ref()
-                    .map(|(draft, reused)| self.draft_box(draft, *reused, cx)),
+                    .map(|(draft, reused)| draft_box(draft, *reused, cx)),
             )
             .child(
                 div()
                     .flex()
                     .gap_2()
+                    .pt(px(2.0))
                     .child(
                         Button::new("pair-test")
                             .outline()
@@ -384,113 +373,8 @@ impl Render for AddPeerView {
                 Ok(report) => report_box(report, cx),
                 Err(message) => error_box(message.clone(), cx),
             }))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
+            .child(div().px(px(2.0)).text_xs().text_color(p.fg_4).child(
                 "保存后鉴权会持久化在本机（iOS Keychain / Android Keystore），下次直接点击设备即可连接，无需重复扫码。",
             ))
     }
-}
-
-impl AddPeerView {
-    /// 解析结果的摘要，保存前确认连到哪里与是否沿用已保存口令。
-    fn draft_box(
-        &self,
-        draft: &PairingDraft,
-        reused_saved_token: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let token_text = if reused_saved_token {
-            "已沿用本机保存的口令"
-        } else if draft.auth_token.is_some() {
-            "带口令"
-        } else {
-            "不带口令"
-        };
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .bg(theme.secondary)
-            .text_sm()
-            .child(
-                Icon::new(IconName::CircleCheck)
-                    .small()
-                    .text_color(theme.success),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(div().truncate().child(draft.base_url.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} · {}", draft.host_label, token_text)),
-                    ),
-            )
-            .when(reused_saved_token, |d| {
-                d.child(
-                    Button::new("pair-clear-saved-token")
-                        .ghost()
-                        .small()
-                        .label("清除旧口令")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_saved_token(cx))),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-fn field_row(name: &'static str, state: &Entity<InputState>, cx: &App) -> AnyElement {
-    let theme = cx.theme().clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w_10()
-                .flex_none()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(name),
-        )
-        .child(div().flex_1().min_w_0().child(Input::new(state)))
-        .into_any_element()
-}
-
-fn report_box(report: &ProbeReport, cx: &App) -> AnyElement {
-    let status = &report.status;
-    let host = report
-        .bootstrap
-        .as_ref()
-        .map(|boot| boot.host_name.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("桌面端可达");
-    let mut lines: Vec<String> = vec![host.to_owned()];
-    if !status.model.is_empty() {
-        lines.push(format!("模型：{}", status.model));
-    }
-    let trust = status.trust_mode.as_str();
-    lines.push(if trust.is_empty() {
-        format!("版本：{}", status.version)
-    } else {
-        format!("版本：{} · 信任模式 {trust}", status.version)
-    });
-    lines.push(format!("延迟：{} ms", report.latency_ms));
-    lines.push(if status.allow_remote_write {
-        "允许远程写入".to_string()
-    } else {
-        "只读：桌面端未允许远程写入".to_string()
-    });
-    card(cx)
-        .children(lines.into_iter().map(|line| div().text_sm().child(line)))
-        .into_any_element()
 }

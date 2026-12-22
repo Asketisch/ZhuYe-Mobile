@@ -50,4 +50,9 @@ impl Screen {
             Self::Terminal(_) => "终端",
         }
     }
+
+    /// 这些屏幕自带一体式单层顶栏（含返回按钮），避免外壳再叠一层通用顶栏。
+    pub(super) fn uses_own_header(&self) -> bool {
+        matches!(self, Self::Chat(_) | Self::Terminal(_) | Self::File(_))
+    }
 }

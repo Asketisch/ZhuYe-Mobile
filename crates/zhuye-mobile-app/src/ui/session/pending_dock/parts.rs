@@ -2,14 +2,17 @@
 
 use std::collections::HashMap;
 
-use gpui::{AnyElement, Context, ElementId, Entity, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, Hsla, Subscription, Window, div, prelude::*, px,
+};
 use gpui_kit::component::{
-    Icon, IconName, Sizable, StyledExt,
+    ActiveTheme, Icon, IconName, Sizable, StyledExt,
     input::{InputEvent, InputState},
 };
 
 use super::super::chat_view::ChatView;
 use crate::platform;
+use crate::theme;
 
 /// 通用纯文本输入框事件处理（软键盘弹出/收起与刷新）。
 pub(super) fn on_plain_input_event(
@@ -50,35 +53,41 @@ pub(super) fn ensure_input(
     }
 }
 
-pub(super) fn title_row(text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
+pub(super) fn title_row(text: &str, accent: Hsla) -> AnyElement {
+    let p = theme::palette();
     div()
         .flex()
         .items_start()
         .gap_2()
         .text_sm()
         .font_semibold()
-        .text_color(theme.warning)
-        .child(Icon::new(IconName::TriangleAlert).small())
+        .text_color(p.fg)
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .flex_none()
+                .text_color(accent),
+        )
         .child(div().flex_1().min_w_0().child(text.to_owned()))
         .into_any_element()
 }
 
 /// 可滚动的等宽详情块（工具参数、决策预览等）。
-pub(super) fn scroll_block(
-    id: ElementId,
-    text: &str,
-    theme: &gpui_kit::component::Theme,
-) -> AnyElement {
+pub(super) fn scroll_block(id: ElementId, text: &str, cx: &App) -> AnyElement {
+    let p = theme::palette();
+    let theme = cx.theme();
     div()
         .id(id)
         .max_h(px(140.))
         .overflow_y_scroll()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.background)
+        .p(px(10.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(p.term_line)
+        .bg(p.term_bg)
         .font_family(theme.mono_font_family.clone())
         .text_size(theme.mono_font_size)
-        .text_color(theme.muted_foreground)
+        .text_color(p.fg_2)
         .child(scroll_clip(text))
         .into_any_element()
 }

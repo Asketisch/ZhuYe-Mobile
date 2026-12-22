@@ -2,7 +2,8 @@
 
 use gpui::{px, size};
 
-use super::{Palette, ansi_rgb, fit, indexed_rgb, resolve};
+use super::super::palette::{Palette, ansi_rgb, indexed_rgb, resolve};
+use super::fit;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
@@ -10,13 +11,15 @@ fn palette() -> Palette {
     Palette {
         fg: gpui::rgb(0xeeeeee).into(),
         bg: gpui::rgb(0x111111).into(),
+        cursor: gpui::rgb(0xe8b46b).into(),
+        cursor_fg: gpui::rgb(0x151514).into(),
     }
 }
 
 #[test]
-fn indexed_palette_follows_xterm() {
-    assert_eq!(ansi_rgb(1), gpui::rgb(0xcd0000));
-    assert_eq!(ansi_rgb(9), gpui::rgb(0xff0000));
+fn indexed_palette_uses_warm_graphite_and_xterm_cube() {
+    assert_eq!(ansi_rgb(1), gpui::rgb(0xf87171));
+    assert_eq!(ansi_rgb(9), gpui::rgb(0xff948d));
     // 色立方：16 号是纯黑，231 号是纯白，196 号是纯红。
     assert_eq!(indexed_rgb(16), gpui::rgb(0x000000));
     assert_eq!(indexed_rgb(231), gpui::rgb(0xffffff));
@@ -34,10 +37,10 @@ fn fit_counts_cells_with_padding() {
         cell_w: px(8.),
         line_h: px(18.),
     };
-    // 100 宽：两侧各 6 的留白，剩 88 → 11 列；50 高：剩 38 → 2 行（每行 18）。
+    // 100 宽：两侧各 8 的留白，剩 84 → 10 列；50 高：剩 34 → 1 行（每行 18）。
     assert_eq!(
         fit(size(px(100.), px(50.)), &metrics),
-        super::GridSize { cols: 11, rows: 2 }
+        super::GridSize { cols: 10, rows: 1 }
     );
     // 区域再小也保底 2 列 1 行，不会出现 0 列。
     assert_eq!(
@@ -53,6 +56,10 @@ fn colors_resolve_through_overrides_theme_and_palette() {
     assert_eq!(
         resolve(Color::Named(NamedColor::Foreground), &colors, &p).0,
         p.fg
+    );
+    assert_eq!(
+        resolve(Color::Named(NamedColor::Cursor), &colors, &p).0,
+        p.cursor
     );
     assert_eq!(
         resolve(Color::Named(NamedColor::Background), &colors, &p).0,

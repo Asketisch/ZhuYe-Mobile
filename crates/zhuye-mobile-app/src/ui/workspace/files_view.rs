@@ -5,13 +5,17 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Entity, EventEmitter, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Entity, EventEmitter, Hsla, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use zhuye_mobile_core::protocol::{DirListing, FsEntry};
 
 use crate::state::{AppState, Nav, Route, spawn_io};
-use crate::ui::{empty_hint, error_box, human_size, keyed, loading_row, page, section_title};
+use crate::theme::{self, CARD_RADIUS};
+use crate::ui::{
+    empty_hint, error_box, grouped_card, hairline_divider, human_size, keyed, loading_row, page,
+    section_title,
+};
 
 pub struct FilesView {
     app: Entity<AppState>,
@@ -108,7 +112,8 @@ impl FilesView {
     }
 
     fn entry_row(&self, entry: &FsEntry, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
+        let mono = cx.theme().mono_font_family.clone();
         let dir = entry.is_dir();
         let name = entry
             .name
@@ -117,24 +122,28 @@ impl FilesView {
             .unwrap_or(&entry.name)
             .to_owned();
         let path = entry.path.clone();
-        let (sub, icon) = if dir {
-            (String::new(), IconName::Folder)
+        let (sub, icon, icon_color) = if dir {
+            (String::new(), IconName::Folder, p.accent)
         } else {
-            (human_size(entry.size), IconName::FileText)
+            (
+                human_size(entry.size),
+                IconName::FileText,
+                file_icon_tint(&name, &p),
+            )
         };
         let peer_id = self.peer_id.clone();
         let workspace = self.workspace.clone();
         div()
             .id(keyed("entry", path.clone()))
             .w_full()
+            .min_h(px(46.0))
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
+            .gap(px(12.0))
+            .px(px(14.0))
+            .py(px(10.0))
             .cursor_pointer()
-            .hover(|style| style.bg(theme.accent))
+            .hover(|style| style.bg(p.surface_2))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Nav::Push(if dir {
                     Route::Files {
@@ -150,11 +159,7 @@ impl FilesView {
                     }
                 }));
             }))
-            .child(Icon::new(icon).small().text_color(if dir {
-                theme.info
-            } else {
-                theme.muted_foreground
-            }))
+            .child(Icon::new(icon).small().flex_none().text_color(icon_color))
             .child(
                 div()
                     .flex_1()
@@ -162,14 +167,23 @@ impl FilesView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(if dir { p.fg } else { p.fg_2 })
+                            .truncate()
+                            .child(name),
+                    )
                     .when(!dir, |d| {
                         d.child(
                             div()
                                 .ml_auto()
                                 .flex_none()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .font_family(mono)
+                                .text_size(px(11.0))
+                                .text_color(p.fg_4)
                                 .child(sub),
                         )
                     }),
@@ -178,10 +192,23 @@ impl FilesView {
                 d.child(
                     Icon::new(IconName::ChevronRight)
                         .small()
-                        .text_color(theme.muted_foreground),
+                        .flex_none()
+                        .text_color(p.fg_4),
                 )
             })
             .into_any_element()
+    }
+}
+
+fn file_icon_tint(name: &str, p: &theme::ZhuyePalette) -> Hsla {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" | "toml" => p.accent,
+        "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "kt" | "swift" | "c" | "cpp" | "h" => {
+            p.info
+        }
+        "md" | "txt" | "json" | "yaml" | "yml" => p.ok,
+        _ => p.fg_3,
     }
 }
 
@@ -189,24 +216,36 @@ impl EventEmitter<Nav> for FilesView {}
 
 impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
+        let mono = cx.theme().mono_font_family.clone();
         let relative = self.relative();
         let mut body = page("files-page").child(
             div()
+                .w_full()
                 .flex()
-                .items_start()
+                .items_center()
                 .gap_2()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(p.line_subtle)
+                .bg(p.surface)
+                .child(
+                    Icon::new(IconName::FolderOpen)
+                        .small()
+                        .flex_none()
+                        .text_color(p.accent),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::Folder).small())
-                        .child(div().truncate().child(relative)),
+                        .font_family(mono)
+                        .text_xs()
+                        .text_color(p.fg_2)
+                        .truncate()
+                        .child(relative),
                 )
                 .child(
                     Button::new("files-refresh")
@@ -234,17 +273,20 @@ impl Render for FilesView {
         // 目录在前、文件在后，各自按名称排序，便于扫读。
         let mut entries = listing.direct_children();
         if entries.is_empty() {
-            body = body.child(empty_hint("空目录", cx));
+            return body.child(empty_hint("空目录", cx));
         }
         entries.sort_by(|a, b| {
             (!a.is_dir())
                 .cmp(&(!b.is_dir()))
                 .then_with(|| a.name.cmp(&b.name))
         });
-        let rows: Vec<AnyElement> = entries
-            .iter()
-            .map(|entry| self.entry_row(entry, cx))
-            .collect();
-        body.children(rows)
+        let mut group = grouped_card();
+        for (idx, entry) in entries.iter().enumerate() {
+            if idx > 0 {
+                group = group.child(hairline_divider());
+            }
+            group = group.child(self.entry_row(entry, cx));
+        }
+        body.child(group)
     }
 }

@@ -15,12 +15,14 @@ use gpui::{
     WindowVisibility, div, prelude::*, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
+use gpui_kit::component::{IconName, Sizable, StyledExt};
 
 use screen::Screen;
 
 use crate::platform::{self, ScanResult};
 use crate::state::{AppState, Nav, Route, ToastLevel};
+use crate::theme;
+use crate::ui::header_bar;
 use crate::ui::peers::{AddPeerView, PeersView};
 use crate::ui::session::{ChatView, PeerDetailView};
 use crate::ui::terminal::TerminalView;
@@ -350,11 +352,11 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (safe_top, safe_bottom) = platform::safe_area();
-        let theme = cx.theme().clone();
-        let title = self
+        let p = theme::palette();
+        let (title, own_header) = self
             .stack
             .last()
-            .map(|(screen, _)| screen.title())
+            .map(|(screen, _)| (screen.title(), screen.uses_own_header()))
             .unwrap_or_default();
         let can_back = self.stack.len() > 1;
         div()
@@ -364,8 +366,8 @@ impl Render for AppShell {
             .relative()
             .flex()
             .flex_col()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(p.bg)
+            .text_color(p.fg)
             // 系统返回键（gpui-mobile 把 Android 的 KEYCODE_BACK 映射为 escape）：
             // 对话框自身会先消费 escape；其余未消费的按键沿焦点路径冒泡到这里，
             // 必须 stop_propagation，否则 Android 会继续把返回键交给 Activity。
@@ -376,39 +378,36 @@ impl Render for AppShell {
                 }
             }))
             .when(safe_top > 0.0, |d| {
-                d.child(div().w_full().flex_none().h(px(safe_top)))
+                d.child(div().w_full().flex_none().h(px(safe_top)).bg(p.bg_2))
             })
-            .child(
-                div()
-                    .w_full()
-                    .h_11()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .when(can_back, |d| {
-                        d.child(
-                            Button::new("nav-back")
-                                .ghost()
-                                .small()
-                                .icon(IconName::ArrowLeft)
-                                .accessibility_label("返回")
-                                .on_click(cx.listener(|this, _, window, cx| this.pop(window, cx))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_base()
-                            .font_semibold()
-                            .truncate()
-                            .child(title),
-                    ),
-            )
+            .when(!own_header, |d| {
+                d.child(
+                    header_bar()
+                        .when(can_back, |d| {
+                            d.child(
+                                Button::new("nav-back")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ArrowLeft)
+                                    .accessibility_label("返回")
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.pop(window, cx)),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(!can_back, |d| d.px_2())
+                                .text_base()
+                                .font_semibold()
+                                .text_color(p.fg)
+                                .truncate()
+                                .child(title),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -416,9 +415,9 @@ impl Render for AppShell {
                     .children(self.stack.last().map(|(screen, _)| screen.view())),
             )
             .when(safe_bottom > 0.0, |d| {
-                d.child(div().w_full().flex_none().h(px(safe_bottom)))
+                d.child(div().w_full().flex_none().h(px(safe_bottom)).bg(p.bg))
             })
-            .child(toast::render_toasts(&self.app, safe_bottom, &theme, cx))
+            .child(toast::render_toasts(&self.app, safe_bottom, cx))
     }
 }
 

@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui::{AnyElement, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Sizable,
+    ActiveTheme, Icon, IconName, Sizable, StyledExt,
     input::{Input, InputEvent, InputState},
 };
 use zhuye_mobile_core::protocol::{FileSearchHit, FileSearchResult};
 
 use crate::platform;
 use crate::state::{AppState, Nav, Route, ToastLevel, spawn_io};
-use crate::ui::{empty_hint, error_box, keyed, loading_row, page, pill};
+use crate::theme::{self, CARD_RADIUS, COMPOSER_RADIUS};
+use crate::ui::{code_surface, empty_hint, error_box, keyed, loading_row, page, pill};
 
 /// 最多取回的匹配数：取上游的默认上限（PWA 固定请求 40 条）。
 const MAX_RESULTS: usize = 200;
@@ -38,7 +38,7 @@ impl SearchView {
         cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| {
-            let state = InputState::new(window, cx).placeholder("搜索关键词");
+            let state = InputState::new(window, cx).placeholder("搜索关键词…");
             state.focus(window, cx);
             state
         });
@@ -119,7 +119,9 @@ impl SearchView {
     }
 
     fn hit_row(&self, ix: usize, hit: &FileSearchHit, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
+        let mono = cx.theme().mono_font_family.clone();
+        let mono_size = cx.theme().mono_font_size;
         let peer_id = self.peer_id.clone();
         let workspace = self.workspace.clone();
         let path = hit.path.clone();
@@ -128,13 +130,14 @@ impl SearchView {
             .w_full()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded(theme.radius_lg)
+            .gap(px(8.0))
+            .p(px(12.0))
+            .rounded(px(CARD_RADIUS))
             .border_1()
-            .border_color(theme.border)
+            .border_color(p.line_subtle)
+            .bg(p.surface)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.accent))
+            .hover(|style| style.bg(p.surface_2).border_color(p.line))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Nav::Push(Route::File {
                     peer_id: peer_id.clone(),
@@ -150,25 +153,30 @@ impl SearchView {
                     .child(
                         Icon::new(IconName::FileText)
                             .small()
-                            .text_color(theme.muted_foreground),
+                            .flex_none()
+                            .text_color(p.fg_3),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .font_family(mono.clone())
                             .text_xs()
+                            .text_color(p.fg)
                             .truncate()
                             .child(hit.path.clone()),
                     )
-                    .child(pill(format!("第 {} 行", hit.line), theme.info)),
+                    .child(pill(format!(":{}", hit.line), p.accent)),
             )
             .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(theme.mono_font_size)
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(hit.context.trim().to_owned()),
+                code_surface().px(px(10.0)).py(px(7.0)).child(
+                    div()
+                        .font_family(mono)
+                        .text_size(mono_size)
+                        .text_color(p.fg_2)
+                        .truncate()
+                        .child(hit.context.trim().to_owned()),
+                ),
             )
             .into_any_element()
     }
@@ -178,29 +186,50 @@ impl EventEmitter<Nav> for SearchView {}
 
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
         let empty_query = self.query.read(cx).value().trim().is_empty();
+        let can_search = !empty_query && !self.searching;
         let mut body = page("search-page").child(
             div()
+                .w_full()
+                .min_h(px(44.0))
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.query)))
+                .pl(px(14.0))
+                .pr(px(5.0))
+                .py(px(4.0))
+                .rounded(px(COMPOSER_RADIUS))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.surface)
                 .child(
-                    Button::new("search-run")
-                        .primary()
-                        .small()
-                        .icon(IconName::Search)
-                        .label(if self.searching {
-                            "搜索中…"
-                        } else {
-                            "搜索"
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.query).appearance(false)),
+                )
+                .child(
+                    div()
+                        .id("search-run")
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(if can_search { p.accent } else { p.fill })
+                        .text_color(if can_search { p.on_accent } else { p.fg_4 })
+                        .when(can_search, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(p.accent_hover)).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    platform::hide_keyboard();
+                                    this.search(cx)
+                                }),
+                            )
                         })
-                        .disabled(empty_query || self.searching)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            platform::hide_keyboard();
-                            this.search(cx)
-                        })),
+                        .child(Icon::new(IconName::Search).small()),
                 ),
         );
         if let Some(msg) = &self.error {
@@ -223,20 +252,18 @@ impl Render for SearchView {
             .collect();
         body.child(
             div()
+                .px(px(2.0))
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(p.fg_4)
                         .child(format!("{} 处匹配", result.hits.len())),
                 )
-                .children(
-                    result
-                        .truncated
-                        .then(|| pill("结果过多，已截断", theme.warning)),
-                ),
+                .children(result.truncated.then(|| pill("已截断", p.warn))),
         )
         .children(hits)
     }

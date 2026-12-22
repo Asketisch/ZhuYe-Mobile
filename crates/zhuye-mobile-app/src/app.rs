@@ -5,9 +5,10 @@
 //! `AppShell` 建立网络运行时后立即注册，仅用于 markdown 远程图片）。
 
 use gpui::{App, prelude::*};
-use gpui_kit::component::{Root, Theme, ThemeMode};
+use gpui_kit::component::Root;
 
 use crate::platform;
+use crate::theme;
 use crate::ui::shell::AppShell;
 
 /// 初始化 Kit 与主题，并打开主窗口。
@@ -16,7 +17,7 @@ use crate::ui::shell::AppShell;
 /// 调用方负责在此之前注册图标资源（见各平台入口）。
 pub fn open_main_window(cx: &mut App) {
     gpui_kit::init(cx);
-    Theme::change(ThemeMode::Dark, None, cx);
+    theme::apply_theme(cx);
     platform::apply_system_chrome(cx);
 
     // `open_window` 返回的 `Task` 一旦被丢弃就会取消开窗，所以交给一个 spawned task 等结果。

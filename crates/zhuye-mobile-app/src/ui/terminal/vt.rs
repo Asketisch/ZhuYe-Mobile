@@ -86,6 +86,11 @@ impl Vt {
         self.term.scroll_display(Scroll::Bottom);
     }
 
+    /// 当前向上回看的历史行数（0 表示在底部最新输出）。
+    pub(super) fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
     /// 是否处在备用屏幕（vim、top 这类全屏应用）。
     pub(super) fn alt_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)

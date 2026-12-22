@@ -11,8 +11,8 @@
 
 import UIKit
 
-/// 与 Android 主题底色一致（#09090B），首帧绘制前与系统区域不留白。
-private let surfaceColor = UIColor(red: 9.0 / 255.0, green: 9.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+/// 与 Android 主题及 Warm Graphite 画布底色一致（#1A1A1A），首帧绘制前与系统区域不留缝。
+private let surfaceColor = UIColor(red: 26.0 / 255.0, green: 26.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {

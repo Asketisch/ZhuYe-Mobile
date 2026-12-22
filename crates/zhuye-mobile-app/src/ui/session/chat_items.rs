@@ -1,14 +1,15 @@
-//! 会话条目渲染：用户气泡、助手 markdown、思考块、工具调用卡片、系统提示与错误。
+//! 会话条目渲染：用户气泡、全宽助手 markdown、克制思考块、单行工具调用卡片、系统提示与错误。
 //!
-//! 文案与折叠行为对齐 PWA：用户消息靠右，助手消息全宽 markdown，工具调用默认折叠、点击展开。
+//! 助手回复占满全宽以提升移动端窄屏阅读效率；复制按钮统一沉至条目下方弱化展示。
 
-use gpui::{AnyElement, Context, ElementId, SharedString, Window, div, prelude::*, relative};
+use gpui::{AnyElement, Context, ElementId, SharedString, Window, div, prelude::*, px, relative};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, text::TextView};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, text::TextView};
 use zhuye_mobile_core::reducer::{ChatItem, Role, ToolState};
 
 use super::chat_view::ChatView;
-use crate::ui::{error_box, pill};
+use crate::theme::{self, BUBBLE_RADIUS, PAGE_PAD_X};
+use crate::ui::{code_surface, error_box, status_dot};
 
 /// 工具参数 / 输出最多显示的字符数，避免超长输出拖慢渲染。
 const CLIP_CHARS: usize = 4000;
@@ -23,7 +24,7 @@ impl ChatView {
         });
     }
 
-    /// 行内的小复制按钮。
+    /// 弱化的微型复制按钮。
     fn copy_button(
         &self,
         id: impl Into<ElementId>,
@@ -32,7 +33,7 @@ impl ChatView {
     ) -> AnyElement {
         Button::new(id.into())
             .ghost()
-            .small()
+            .xsmall()
             .icon(IconName::Copy)
             .accessibility_label("复制")
             .on_click(cx.listener(move |this, _, _, cx| this.copy_text(&text, cx)))
@@ -45,7 +46,6 @@ impl ChatView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
         let Some(item_kind) = self.model.items.get(ix) else {
             return div().into_any_element();
         };
@@ -54,7 +54,7 @@ impl ChatView {
             ChatItem::Message {
                 role: Role::User,
                 text,
-            } => user_bubble(text, &theme),
+            } => user_bubble(text),
             ChatItem::Message {
                 role: Role::Assistant,
                 text,
@@ -64,41 +64,55 @@ impl ChatView {
                 } else {
                     let raw = text.clone();
                     let shared = self.cached_markdown(format!("msg:{ix}"), &raw);
-                    // 助手回复右侧放一个复制按钮：复制的是 markdown 原文。
+                    // 全宽渲染 markdown，避免右侧按钮挤占手机屏正文宽度；复制沉至下方。
                     div()
                         .w_full()
-                        .px_1()
+                        .px(px(PAGE_PAD_X))
+                        .py(px(6.0))
                         .flex()
-                        .items_start()
-                        .gap_1()
+                        .flex_col()
+                        .gap(px(2.0))
                         .child(
                             TextView::markdown(("assistant", ix), shared)
-                                .flex_1()
+                                .w_full()
                                 .min_w_0()
-                                .text_base(),
+                                .text_base()
+                                .line_height(relative(1.58)),
                         )
-                        .child(self.copy_button(("copy-msg", ix), raw, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_start()
+                                .opacity(0.65)
+                                .child(self.copy_button(("copy-msg", ix), raw, cx)),
+                        )
                         .into_any_element()
                 }
             }
             ChatItem::Message {
                 role: Role::System,
                 text,
-            } => notice(text, &theme),
+            } => notice(text),
             ChatItem::Thinking { text } => {
                 if text.is_empty() {
                     div().into_any_element()
                 } else {
                     let text = text.clone();
-                    self.thinking_row(ix, &text, expanded, &theme, cx)
+                    self.thinking_row(ix, &text, expanded, cx)
                 }
             }
             ChatItem::ToolCall { .. } => {
                 let item = item_kind.clone();
-                self.tool_row(ix, &item, expanded, &theme, cx)
+                self.tool_row(ix, &item, expanded, cx)
             }
-            ChatItem::Notice { text } => notice(text, &theme),
-            ChatItem::Error { code, message } => error_box(format!("{message}（{code}）"), cx),
+            ChatItem::Notice { text } => notice(text),
+            ChatItem::Error { code, message } => div()
+                .w_full()
+                .px(px(PAGE_PAD_X))
+                .py(px(4.0))
+                .child(error_box(format!("{message}（{code}）"), cx))
+                .into_any_element(),
         }
     }
 
@@ -107,41 +121,74 @@ impl ChatView {
         ix: usize,
         text: &str,
         expanded: bool,
-        theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = theme::palette();
         div()
             .w_full()
-            .px_1()
+            .px(px(PAGE_PAD_X))
+            .py(px(3.0))
             .flex()
             .flex_col()
             .items_start()
-            .gap_1()
+            .gap(px(4.0))
             .child(
-                Button::new(("think-toggle", ix))
-                    .ghost()
-                    .small()
-                    .icon(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .label("思考过程")
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_expanded(ix, cx))),
+                div()
+                    .id(("think-toggle", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.line_subtle)
+                    .text_xs()
+                    .text_color(p.fg_3)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.surface_2))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_expanded(ix, cx)))
+                    .child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(p.fg_4),
+                    )
+                    .child("思考过程"),
             )
             .when(expanded, |d| {
                 d.child(
                     div()
-                        .ml_2()
-                        .pl_3()
-                        .border_l_2()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .line_height(relative(1.5))
-                        .text_color(theme.muted_foreground)
-                        .child(clip(text, CLIP_CHARS)),
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .pl(px(6.0))
+                        .pt(px(2.0))
+                        .child(div().w(px(2.0)).flex_none().bg(p.line))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .line_height(relative(1.55))
+                                        .text_color(p.fg_3)
+                                        .child(clip(text, CLIP_CHARS)),
+                                )
+                                .child(div().flex().justify_start().opacity(0.65).child(
+                                    self.copy_button(("copy-think", ix), text.to_owned(), cx),
+                                )),
+                        ),
                 )
-                .child(self.copy_button(("copy-think", ix), text.to_owned(), cx))
             })
             .into_any_element()
     }
@@ -151,9 +198,11 @@ impl ChatView {
         ix: usize,
         item: &ChatItem,
         expanded: bool,
-        theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = theme::palette();
+        let mono = cx.theme().mono_font_family.clone();
+        let mono_size = cx.theme().mono_font_size;
         let ChatItem::ToolCall {
             tool_name,
             args,
@@ -166,29 +215,31 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
-        let (state_label, color) = match state {
-            ToolState::Running => ("运行中", theme.info),
-            ToolState::Done if *is_error => ("失败", theme.danger),
-            ToolState::Done => ("完成", theme.success),
+        let dot_color = match state {
+            ToolState::Running => p.accent,
+            ToolState::Done if *is_error => p.danger,
+            ToolState::Done => p.ok,
         };
         let elapsed = elapsed_ms
             .map(|ms| {
                 if ms < 1000 {
-                    format!(" · {ms} ms")
+                    format!("{ms}ms")
                 } else {
-                    format!(" · {:.1} s", ms as f64 / 1000.0)
+                    format!("{:.1}s", ms as f64 / 1000.0)
                 }
             })
             .unwrap_or_default();
         div()
             .w_full()
-            .px_1()
+            .px(px(PAGE_PAD_X))
+            .py(px(3.0))
             .child(
                 div()
                     .w_full()
-                    .rounded(theme.radius)
+                    .rounded(px(12.0))
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(p.line_subtle)
+                    .bg(p.surface)
                     .overflow_hidden()
                     .child(
                         div()
@@ -196,38 +247,45 @@ impl ChatView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .px_3()
-                            .py_2()
+                            .px(px(12.0))
+                            .py(px(9.0))
                             .cursor_pointer()
-                            .hover(|style| style.bg(theme.accent))
+                            .hover(|style| style.bg(p.surface_2))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.toggle_expanded(ix, cx)),
                             )
+                            .child(status_dot(dot_color, 7.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(mono.clone())
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(p.fg_2)
+                                    .truncate()
+                                    .child(tool_name.clone()),
+                            )
+                            .when(!elapsed.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(mono.clone())
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_4)
+                                        .child(elapsed),
+                                )
+                            })
                             .child(
                                 Icon::new(if expanded {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .small()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_sm()
-                                    .truncate()
-                                    .child(tool_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(elapsed),
-                            )
-                            .child(pill(state_label, color)),
+                                .xsmall()
+                                .flex_none()
+                                .text_color(p.fg_4),
+                            ),
                     )
                     .when(expanded, |d| {
                         d.child(
@@ -235,14 +293,16 @@ impl ChatView {
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .px_3()
-                                .pb_3()
+                                .px(px(12.0))
+                                .pb(px(12.0))
+                                .pt(px(2.0))
                                 .when(!args.is_empty(), |d| {
                                     d.child(tool_section(
                                         ix,
                                         "参数",
                                         args,
-                                        theme,
+                                        mono.clone(),
+                                        mono_size,
                                         self.copy_button(
                                             (
                                                 ElementId::from(("tool-copy", ix)),
@@ -258,7 +318,8 @@ impl ChatView {
                                         ix,
                                         "输出",
                                         output,
-                                        theme,
+                                        mono.clone(),
+                                        mono_size,
                                         self.copy_button(
                                             (
                                                 ElementId::from(("tool-copy", ix)),
@@ -276,39 +337,49 @@ impl ChatView {
     }
 }
 
-fn user_bubble(text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
+fn user_bubble(text: &str) -> AnyElement {
+    let p = theme::palette();
     div()
         .w_full()
         .flex()
         .justify_end()
-        .px_1()
+        .px(px(PAGE_PAD_X))
+        .py(px(6.0))
         .child(
             div()
-                .max_w(relative(0.85))
-                .px_3()
-                .py_2()
-                .rounded(theme.radius_2xl())
-                .bg(theme.primary)
-                .text_color(theme.primary_foreground)
+                .max_w(relative(0.82))
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(BUBBLE_RADIUS))
+                .border_1()
+                .border_color(p.user_bubble_line)
+                .bg(p.user_bubble_bg)
+                .text_color(p.fg)
                 .text_base()
+                .line_height(relative(1.55))
                 .child(clip(text, CLIP_CHARS)),
         )
         .into_any_element()
 }
 
-fn notice(text: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
+fn notice(text: &str) -> AnyElement {
+    let p = theme::palette();
     div()
         .w_full()
         .flex()
         .justify_center()
-        .py_1()
+        .px(px(PAGE_PAD_X))
+        .py(px(4.0))
         .child(
             div()
                 .max_w(relative(0.9))
-                .px_2()
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded_full()
+                .bg(p.surface)
                 .text_xs()
                 .text_center()
-                .text_color(theme.muted_foreground)
+                .text_color(p.fg_4)
                 .child(text.to_owned()),
         )
         .into_any_element()
@@ -318,9 +389,11 @@ fn tool_section(
     ix: usize,
     name: &'static str,
     text: &str,
-    theme: &gpui_kit::component::Theme,
+    mono: SharedString,
+    mono_size: gpui::Pixels,
     copy: AnyElement,
 ) -> AnyElement {
+    let p = theme::palette();
     let id: ElementId = (
         ElementId::from(("tool-section", ix)),
         SharedString::from(name),
@@ -329,32 +402,27 @@ fn tool_section(
     div()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(4.0))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(name),
-                )
+                .child(div().text_xs().text_color(p.fg_4).child(name))
                 .child(copy),
         )
         .child(
-            div()
-                .id(id)
-                .max_h(gpui::px(220.))
-                .overflow_y_scroll()
-                .p_2()
-                .rounded(theme.radius)
-                .bg(theme.background)
-                .text_color(theme.muted_foreground)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(theme.mono_font_size)
-                .child(clip(text, CLIP_CHARS)),
+            code_surface().child(
+                div()
+                    .id(id)
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .p(px(10.0))
+                    .text_color(p.fg_2)
+                    .font_family(mono)
+                    .text_size(mono_size)
+                    .child(clip(text, CLIP_CHARS)),
+            ),
         )
         .into_any_element()
 }

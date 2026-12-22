@@ -36,7 +36,6 @@ pub struct AppAssets {
 
 impl gpui::AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        use gpui::AssetSource as _;
         if let Ok(Some(data)) = ExtraIcons.load(path) {
             return Ok(Some(data));
         }
@@ -44,7 +43,6 @@ impl gpui::AssetSource for AppAssets {
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
-        use gpui::AssetSource as _;
         let mut items = self.default.list(path)?;
         for extra in ExtraIcons.list(path)? {
             if !items.contains(&extra) {

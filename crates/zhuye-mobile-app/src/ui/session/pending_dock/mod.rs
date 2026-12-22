@@ -11,7 +11,7 @@ mod question;
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    Sizable, StyledExt,
     input::{Input, InputState},
     text::TextView,
 };
@@ -22,6 +22,7 @@ use zhuye_mobile_core::{
 use zhuye_protocol::{McpElicitationKind, PlanApprovalChoice, ReviewDecision, RiskLevel};
 
 use super::chat_view::ChatView;
+use crate::theme::{self, CARD_RADIUS};
 use crate::ui::{keyed, mono_block, pill};
 use parts::{ensure_input, on_plain_input_event, scroll_block, title_row};
 
@@ -57,10 +58,9 @@ impl ChatView {
             self.ensure_question_inputs(&cards, window, cx);
             self.ensure_deny_inputs(&cards, window, cx);
         }
-        let theme = cx.theme().clone();
         let views: Vec<AnyElement> = cards
             .iter()
-            .map(|card| self.pending_card(card, &theme, cx))
+            .map(|card| self.pending_card(card, cx))
             .collect();
         // 挂起区最多占半屏：卡片多或题目长时在区内滚动，给上方的消息列表留出一半。
         let half = window.viewport_size().height * 0.5;
@@ -70,11 +70,12 @@ impl ChatView {
                 .flex_none()
                 .max_h(half)
                 .overflow_y_scroll()
-                .px_3()
-                .pt_2()
+                .px(px(12.0))
+                .pt(px(8.0))
+                .pb(px(4.0))
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(px(10.0))
                 .children(views)
                 .into_any_element(),
         )
@@ -148,15 +149,18 @@ impl ChatView {
         );
     }
 
-    fn pending_card(
-        &mut self,
-        card: &PendingCard,
-        theme: &gpui_kit::component::Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn pending_card(&mut self, card: &PendingCard, cx: &mut Context<Self>) -> AnyElement {
+        let p = theme::palette();
         let id = card.request_id.as_str();
         let awaiting = self.responded.contains(id);
         let can_act = self.writable && !awaiting;
+        let accent = match &card.kind {
+            PendingKind::Approval {
+                risk: RiskLevel::High,
+                ..
+            } => p.danger,
+            _ => p.accent,
+        };
         let mut body: Vec<AnyElement> = Vec::new();
         let mut actions: Vec<AnyElement> = Vec::new();
         match &card.kind {
@@ -166,15 +170,15 @@ impl ChatView {
                 detail,
                 risk,
             } => {
-                body.push(title_row(title, theme));
+                body.push(title_row(title, accent));
                 if *risk != RiskLevel::Low {
                     let (label, color) = match risk {
-                        RiskLevel::High => ("高风险", theme.danger),
-                        _ => ("中风险", theme.warning),
+                        RiskLevel::High => ("高风险", p.danger),
+                        _ => ("中风险", p.warn),
                     };
-                    body.push(pill(label, color));
+                    body.push(div().flex().child(pill(label, color)).into_any_element());
                 }
-                body.push(scroll_block(keyed("approval-detail", id), detail, theme));
+                body.push(scroll_block(keyed("approval-detail", id), detail, cx));
                 if can_act {
                     if let Some(input) = self.deny_inputs.get(id) {
                         body.push(Input::new(input).into_any_element());
@@ -211,7 +215,7 @@ impl ChatView {
                 task,
                 markdown,
             } => {
-                body.push(title_row("计划审批", theme));
+                body.push(title_row("计划审批", accent));
                 match markdown {
                     Some(markdown) => {
                         let shared = self.cached_markdown(format!("plan:{id}"), markdown);
@@ -226,7 +230,7 @@ impl ChatView {
                     None => body.push(scroll_block(
                         keyed("plan-task", id),
                         task.as_deref().unwrap_or(card.summary.as_str()),
-                        theme,
+                        cx,
                     )),
                 }
                 if can_act {
@@ -270,13 +274,13 @@ impl ChatView {
                 }
             }
             PendingKind::Question { questions } => {
-                body.push(title_row("需要你确认选项", theme));
-                let (parts, buttons) = self.question_parts(id, questions, can_act, theme, cx);
+                body.push(title_row("需要你确认选项", accent));
+                let (parts, buttons) = self.question_parts(id, questions, can_act, cx);
                 body.extend(parts);
                 actions.extend(buttons);
             }
             PendingKind::AskUser { prompt, .. } => {
-                body.push(title_row("需要补充输入", theme));
+                body.push(title_row("需要补充输入", accent));
                 let (parts, buttons) = self.ask_parts(id, prompt, can_act, cx);
                 body.extend(parts);
                 actions.extend(buttons);
@@ -286,13 +290,19 @@ impl ChatView {
                 message,
                 kind,
             } => {
-                body.push(title_row(&format!("MCP 交互：{server}"), theme));
-                body.push(div().text_sm().child(message.clone()).into_any_element());
+                body.push(title_row(&format!("MCP 交互：{server}"), accent));
+                body.push(
+                    div()
+                        .text_sm()
+                        .text_color(p.fg_2)
+                        .child(message.clone())
+                        .into_any_element(),
+                );
                 match kind {
                     McpElicitationKind::Form { .. } => body.push(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(p.fg_4)
                             .child("表单请求：移动端只能整体同意或拒绝")
                             .into_any_element(),
                     ),
@@ -320,14 +330,20 @@ impl ChatView {
                 }
             }
             PendingKind::Opaque { summary } => {
-                body.push(title_row("待处理", theme));
-                body.push(div().text_sm().child(summary.clone()).into_any_element());
+                body.push(title_row("待处理", accent));
+                body.push(
+                    div()
+                        .text_sm()
+                        .text_color(p.fg_2)
+                        .child(summary.clone())
+                        .into_any_element(),
+                );
             }
         }
         let footer = if awaiting {
             div()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(p.fg_3)
                 .child("已回复，等待桌面端确认…")
                 .into_any_element()
         } else if !self.writable {
@@ -338,7 +354,7 @@ impl ChatView {
             };
             div()
                 .text_xs()
-                .text_color(theme.warning)
+                .text_color(p.warn)
                 .child(reason)
                 .into_any_element()
         } else {
@@ -347,21 +363,32 @@ impl ChatView {
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
+                .pt(px(2.0))
                 .children(actions)
                 .into_any_element()
         };
         div()
             .w_full()
             .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
+            .flex_row()
+            .overflow_hidden()
+            .rounded(px(CARD_RADIUS))
             .border_1()
-            .border_color(theme.warning)
-            .bg(theme.sidebar)
-            .children(body)
-            .child(footer)
+            .border_color(p.line)
+            .bg(p.surface)
+            .shadow_md()
+            .child(div().w(px(3.0)).flex_none().bg(accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .p(px(14.0))
+                    .children(body)
+                    .child(footer),
+            )
             .into_any_element()
     }
 
