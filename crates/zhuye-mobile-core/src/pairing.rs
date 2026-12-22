@@ -223,6 +223,51 @@ impl PeerConfig {
         }
     }
 
+    /// 由解析结果与既有设备记录合并出待保存设备。
+    ///
+    /// - 同地址重复添加 / 重扫时沿用既有 `id` 与 `created_at_ms`；
+    /// - 若新草稿带非空 `auth_token` 则更新为新口令；未带时若 `keep_existing_token`
+    ///   为 `true` 则沿用既有口令（防止重扫桌面端默认不含 token 的二维码把口令清掉）；
+    /// - 未填 `label` 时优先保留既有设备名称，避免覆盖用户自定义命名。
+    pub fn merge_from_draft(
+        existing: Option<&Self>,
+        draft: &PairingDraft,
+        explicit_label: Option<&str>,
+        keep_existing_token: bool,
+    ) -> Self {
+        let trimmed_label = explicit_label.map(str::trim).filter(|l| !l.is_empty());
+        let label = trimmed_label
+            .or_else(|| {
+                existing
+                    .map(|p| p.label.as_str())
+                    .filter(|l| !l.trim().is_empty())
+            })
+            .unwrap_or(&draft.host_label)
+            .to_string();
+        let draft_token = draft
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        let auth_token = match draft_token {
+            Some(tok) => Some(tok),
+            None if keep_existing_token => existing
+                .and_then(|p| p.auth_token.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
+            None => None,
+        };
+        Self {
+            id: existing.map(|p| p.id.clone()).unwrap_or_else(new_peer_id),
+            label,
+            base_url: draft.base_url.clone(),
+            auth_token,
+            created_at_ms: existing.map(|p| p.created_at_ms).unwrap_or_else(now_ms),
+        }
+    }
+
     /// 从 `base_url` 提取主机名 / IP，用于设备详情展示。
     pub fn host_label(&self) -> String {
         Url::parse(&self.base_url)

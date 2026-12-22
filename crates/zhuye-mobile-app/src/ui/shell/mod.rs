@@ -19,15 +19,15 @@ use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt};
 
 use screen::Screen;
 
-use crate::platform;
-use crate::state::{AppState, Nav, Route};
+use crate::platform::{self, ScanResult};
+use crate::state::{AppState, Nav, Route, ToastLevel};
 use crate::ui::peers::{AddPeerView, PeersView};
 use crate::ui::session::{ChatView, PeerDetailView};
 use crate::ui::terminal::TerminalView;
 use crate::ui::workspace::{FileView, FilesView, GitView, SearchView};
 
-/// 轮询深链收件箱的间隔：平台回调来自其他线程，无法直接唤醒界面线程。
-const LINK_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// 轮询深链与扫码收件箱的间隔：平台回调来自其他线程，无法直接唤醒界面线程。
+const LINK_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// 回前台自动刷新的最小间隔：快速来回切换（如拉下通知栏）时不重复拉取。
 const AUTO_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -79,36 +79,76 @@ impl AppShell {
             last_auto_refresh: None,
             _subscriptions: vec![observe_app],
         };
-        // 回到前台（iOS didBecomeActive / Android Resume 都会走到这里）时刷新栈顶屏幕的数据，
-        // 补齐后台期间错过的变化；断线重连由会话流自己负责。
-        let observe_visibility = cx.observe_window_visibility(window, |this, visible, _, cx| {
-            if visible == WindowVisibility::Visible {
-                this.refresh_top(cx);
-            }
-        });
+        // 回到前台（iOS didBecomeActive / Android Resume 都会走到这里）时立即排空原生回调并刷新栈顶屏幕，
+        // 补齐后台或扫码期间的结果与变化；断线重连由会话流自己负责。
+        let observe_visibility =
+            cx.observe_window_visibility(window, |this, visible, window, cx| {
+                if visible == WindowVisibility::Visible {
+                    this.drain_native_events(window, cx);
+                    this.refresh_top(cx);
+                }
+            });
         this._subscriptions.push(observe_visibility);
-        this.poll_deep_links(cx);
+        this.poll_native_events(cx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         seed::apply_seed(&mut this, window, cx);
         // 启动时带来的深链：`zhuye://add?url=…` 直接进添加设备页并预填。
         if let Some(link) = platform::init_deep_links()
             && let Some(prefill) = platform::parse_deep_link(&link)
         {
-            this.open_deep_link(prefill, window, cx);
+            this.open_deep_link(prefill, true, window, cx);
         }
         window.focus(&this.focus_handle, cx);
         this
     }
 
-    fn open_deep_link(&mut self, prefill: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_deep_link(
+        &mut self,
+        prefill: String,
+        auto_probe: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let route = Route::AddPeer {
             prefill: Some(prefill),
+            auto_probe,
         };
         // 避免销毁正在运行的会话页；仅在栈顶已是添加设备页时原地替换。
         if matches!(self.stack.last(), Some((Screen::AddPeer(_), _))) {
             self.handle_nav(Nav::Replace(route), window, cx);
         } else {
             self.push(route, window, cx);
+        }
+    }
+
+    fn handle_scan_result(
+        &mut self,
+        result: ScanResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            ScanResult::Code(raw) => match platform::parse_scanned_pairing(&raw) {
+                Ok(link) => self.open_deep_link(link, true, window, cx),
+                Err(msg) => self
+                    .app
+                    .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx)),
+            },
+            ScanResult::Error(msg) => self
+                .app
+                .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx)),
+            ScanResult::Cancelled => {}
+        }
+    }
+
+    fn drain_native_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(link) =
+            platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link))
+        {
+            self.open_deep_link(link, true, window, cx);
+        }
+        while let Some(result) = platform::take_pending_scan() {
+            self.handle_scan_result(result, window, cx);
         }
     }
 
@@ -141,8 +181,8 @@ impl AppShell {
         })
     }
 
-    /// 定时把深链收件箱里的链接变成导航（打开窗口需要 `Window`，所以绕道窗口句柄）。
-    fn poll_deep_links(&self, cx: &mut Context<Self>) {
+    /// 定时排空深链与扫码收件箱（打开窗口需要 `Window`，所以绕道窗口句柄）。
+    fn poll_native_events(&self, cx: &mut Context<Self>) {
         if !platform::IS_MOBILE {
             return;
         }
@@ -154,16 +194,24 @@ impl AppShell {
                 if shell.upgrade().is_none() {
                     break;
                 }
-                let Some(link) =
-                    platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link))
-                else {
+                let link =
+                    platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link));
+                let scan = platform::take_pending_scan();
+                if link.is_none() && scan.is_none() {
                     continue;
-                };
+                }
                 let ok = cx.update(|cx: &mut App| {
                     window
                         .update(cx, |_, window, cx| {
                             shell
-                                .update(cx, |shell, cx| shell.open_deep_link(link, window, cx))
+                                .update(cx, |shell, cx| {
+                                    if let Some(link) = link {
+                                        shell.open_deep_link(link, true, window, cx);
+                                    }
+                                    if let Some(result) = scan {
+                                        shell.handle_scan_result(result, window, cx);
+                                    }
+                                })
                                 .is_ok()
                         })
                         .unwrap_or(false)
@@ -195,9 +243,14 @@ impl AppShell {
     fn push(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         let screen = match &route {
-            Route::AddPeer { prefill } => Screen::AddPeer(
-                cx.new(|cx| AddPeerView::new(app.clone(), prefill.clone(), window, cx)),
-            ),
+            Route::AddPeer {
+                prefill,
+                auto_probe,
+            } => {
+                Screen::AddPeer(cx.new(|cx| {
+                    AddPeerView::new(app.clone(), prefill.clone(), *auto_probe, window, cx)
+                }))
+            }
             Route::PeerDetail { peer_id } => Screen::PeerDetail(
                 cx.new(|cx| PeerDetailView::new(app.clone(), peer_id, window, cx)),
             ),

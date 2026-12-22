@@ -123,3 +123,38 @@ fn debug_redacts_tokens() {
     assert!(!format!("{d:?}").contains("supersecret"));
     assert!(!format!("{peer:?}").contains("supersecret"));
 }
+
+#[test]
+fn merge_preserves_existing_token_and_label_on_tokenless_rescan() {
+    let initial = parse_pairing_input("http://mac:4732/mobile?token=old-tok").unwrap();
+    let existing = PeerConfig::from_draft(&initial, Some("我的工作机"));
+
+    let rescan = parse_pairing_input("http://mac:4732/mobile").unwrap();
+    let merged = PeerConfig::merge_from_draft(Some(&existing), &rescan, Some("  "), true);
+    assert_eq!(merged.id, existing.id);
+    assert_eq!(merged.created_at_ms, existing.created_at_ms);
+    assert_eq!(merged.label, "我的工作机");
+    assert_eq!(merged.auth_token.as_deref(), Some("old-tok"));
+}
+
+#[test]
+fn merge_updates_token_or_clears_explicitly() {
+    let initial = parse_pairing_input("http://mac:4732/mobile?token=old-tok").unwrap();
+    let existing = PeerConfig::from_draft(&initial, Some("旧名"));
+
+    let rotated = parse_pairing_input("http://mac:4732/mobile?token=new-tok").unwrap();
+    let updated = PeerConfig::merge_from_draft(Some(&existing), &rotated, Some("新名"), true);
+    assert_eq!(updated.id, existing.id);
+    assert_eq!(updated.label, "新名");
+    assert_eq!(updated.auth_token.as_deref(), Some("new-tok"));
+
+    let tokenless = parse_pairing_input("http://mac:4732/mobile").unwrap();
+    let cleared = PeerConfig::merge_from_draft(Some(&existing), &tokenless, None, false);
+    assert_eq!(cleared.id, existing.id);
+    assert_eq!(cleared.label, "旧名");
+    assert!(cleared.auth_token.is_none());
+
+    let fresh = PeerConfig::merge_from_draft(None, &tokenless, None, true);
+    assert_eq!(fresh.label, "mac");
+    assert!(fresh.auth_token.is_none());
+}

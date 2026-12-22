@@ -71,6 +71,12 @@ final class GPUITextView: UIView {
 
     override init(frame: CGRect) {
         gpui_ios_set_embedded()
+        CredentialStore.register()
+        zhuye_ios_register_qr_launcher {
+            DispatchQueue.main.async {
+                QrScannerLauncher.present()
+            }
+        }
         zhuye_ios_register_app()
         zhuye_ios_run()
         guard let window = gpui_ios_get_window(),

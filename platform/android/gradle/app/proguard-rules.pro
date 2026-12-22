@@ -7,3 +7,4 @@
 
 # Java 胶水由 Rust 通过 JNI 按类名查找，不能被重命名或移除。
 -keep class dev.gpui.mobile.** { *; }
+-keep class com.asketisch.zhuyemobile.** { *; }

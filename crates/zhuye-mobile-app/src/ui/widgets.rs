@@ -46,6 +46,11 @@ pub fn section_title(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// 扫码按钮图标（随 `platform::AppAssets` 额外嵌入，不在组件默认图标集中）。
+pub fn scan_qr_icon() -> Icon {
+    Icon::empty().path(gpui_kit::assets::IconName::ScanQrCode.path())
+}
+
 /// 彩色标签（状态、槽位等）。
 pub fn pill(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div()

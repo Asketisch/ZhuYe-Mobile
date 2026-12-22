@@ -110,8 +110,9 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 
 ## 已知限制（v1）
 
-- PWA 的语音输入与「二维码分享」依赖浏览器能力，原生端不实现；扫码配对未做（配对方式：粘贴链接、手动输入、`zhuye://add?url=<编码后的配对链接>` 深链）。
-- Token 存于应用私有目录的 `peers.json`（OS 沙箱），未进 Keychain / Keystore。
+- PWA 的语音输入与「二维码分享」依赖浏览器能力，原生端不实现（配对方式：相机扫码、粘贴链接、手动输入、`zhuye://add?url=<编码后的配对链接>` 深链）。
+- 桌面端默认不开启「二维码包含 Token」，若桌面端使用需要口令的信任模式，请开启后再扫码或手动补填一次；重扫无 token 二维码时本机已保存口令会自动保留。
+- 移动端口令存于 iOS Keychain / Android Keystore（AES-256-GCM）；旧版 `peers.json` 明文口令启动时自动迁移。桌面预览仍存于 `0o600` 的 `peers.json`。
 - iOS 后台挂起会断 WS，回前台自动重连并重拉快照。
 - 未做 AAB、iOS 发布签名、生物锁、待审批推送通知、英文界面。Android Release 默认支持 `ANDROID_KEYSTORE_*` 正式签名，未配置时回退 debug keystore 签名。
 - 修复上游 `/v1/identity` 鉴权、网格发现、SSH 主机管理不在本仓库范围。

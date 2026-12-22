@@ -64,7 +64,7 @@
 | iOS | `platform/ios.rs` 的 `zhuye_ios_register_app` / `zhuye_ios_run` | 传给 `set_app_callback_with_assets`，由宿主 `platform/ios/App.swift` 调用 |
 | macOS | `bin/preview.rs` | 开发 / 测试专用（**非发布平台**）：`gpui_kit::application()` 开手机尺寸窗口（412×892），stderr 日志；支持验证种子环境变量 |
 
-### 平台差异（`platform/mod.rs`）
+### 平台差异（`platform/`）
 
 - `IS_MOBILE`：回车是换行还是发送、是否弹软键盘等交互细节。
 - `data_dir()`：iOS/Android 用 `gpui_mobile::packages::path_provider::support_directory()/zhuye-mobile`；
@@ -72,15 +72,18 @@
 - `safe_area()`：iOS 由 UIKit 约束处理（返回 0）；Android 读取 `GpuiActivity` 上报的 insets；桌面为 0。每次布局重新读取。
 - `init_deep_links()` / `take_pending_link()`：`zhuye://add?url=<编码后的配对链接>`，平台回调可能来自任意线程，只放进互斥槽，
   由界面线程定时取走（GPUI 的 `AsyncApp` 基于 `Rc`，不能跨线程）。
+- `scan.rs`：`start_qr_scan()` / `take_pending_scan()` / `parse_scanned_pairing()`，延续跨线程收件箱模式，支撑相机扫码配对。
+- `token_store.rs`：iOS Keychain / Android Keystore（AES-256-GCM）口令存储门面；移动端启动自动迁移旧 `peers.json` 明文口令，失败回退 `0o600` `peers.json`。
+- `assets()`：组合默认 Lucide 图标集与额外嵌入的 `ScanQrCode` 图标。
 - `install_http_client`、`show_keyboard` / `hide_keyboard`、`apply_system_chrome`、剪贴板复制等。
 
 ### 界面结构（`ui/`）
 
-- `shell/`：屏幕栈 + 顶栏 + 轻提示 + 深链分发（`mod.rs`、`screen.rs`、`toast.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（切到文件页时聊天流继续收事件）。
-  屏幕不互相持有，发 `Nav` 事件给壳，由壳构造下一屏。
-- `widgets.rs`：小部件与配色（胶囊、按钮、分区标题、加载/错误态）；`diff.rs` 负责 porcelain 代码 → 色调映射与 git diff 头解析。
-- `peers/`：`peers_view`（设备列表、卡片、测试连接结果）、`add_peer`（粘贴链接自动解析 / 手动表单、测试连接、保存）。
-- `session/peer_detail/`：设备摘要卡、工作区胶囊、实时会话、历史会话、新建会话。
+- `shell/`：屏幕栈 + 顶栏 + 轻提示 + 深链与扫码结果分发（`mod.rs`、`screen.rs`、`toast.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（切到文件页时聊天流继续收事件）。
+  屏幕不互相持有，发 `Nav` 事件给壳，由壳构造下一屏；回到前台时立即排空深链与扫码收件箱。
+- `widgets.rs`：小部件与配色（胶囊、按钮、分区标题、加载/错误态、`scan_qr_icon`）；`diff.rs` 负责 porcelain 代码 → 色调映射与 git diff 头解析。
+- `peers/`：`peers_view`（设备列表、卡片、「扫码」/「添加」、鉴权状态徽章）、`add_peer`（扫码/粘贴自动解析、自动测试连接、保留/清除旧口令、手动表单、保存）。
+- `session/peer_detail/`：设备摘要卡、工作区胶囊、实时会话、历史会话、新建会话；`401` 时提供「更新口令 / 重新扫码」直达入口。
 - `session/chat_view.rs` + `composer.rs` + `chat_items.rs`：虚拟化聊天列表（流式增量）、运行指示、只读横幅、操作条
   （中断 / 压缩 / 重命名对话框 / 权限模式循环）、输入区（移动端回车换行 + 发送按钮；桌面预览 Ctrl/⌘+Enter）。
 - `session/pending_dock/`：底部待处理卡（`mod.rs` 停靠与公共部件，`question.rs` 选择题与自定义补充，`ask.rs` 自由文本），
@@ -101,28 +104,33 @@
 ### iOS（`platform/ios/`）
 
 - `App.swift`：`@main AppDelegate` → `UIWindow` + `MainController`。`viewDidLoad` 中创建 `GPUITextView`：依次
-  `gpui_ios_set_embedded()`、`zhuye_ios_register_app()`、`zhuye_ios_run()`、`gpui_ios_get_window()`、`gpui_ios_view_controller(window)`，
+  `gpui_ios_set_embedded()`、注册 `CredentialStore` 与 `QrScannerLauncher`、`zhuye_ios_register_app()`、`zhuye_ios_run()`、`gpui_ios_get_window()`、`gpui_ios_view_controller(window)`，
   把 GPUI 的控制器挂为子控制器。视图约束：上贴 `safeAreaLayoutGuide.top`，下贴 `keyboardLayoutGuide.top`，左右贴边。
+- `QrScanner.swift`：`AVFoundation` + `UIKit` 全屏原生二维码扫描控制器（支持权限申请、无摄像头降级、手电筒、震动反馈、防重入单次回调）。
+- `CredentialStore.swift`：`Security.framework` Keychain 口令存储（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）。
 - 帧驱动：`CADisplayLink`（`preferredFrameRateRange` 取屏幕最大帧率）；`gpui_ios_request_frame` 返回 `false` 时暂停，
   `gpui_ios_set_frame_waker` 的回调恢复。`layoutSubviews` 在禁用动画的事务里同步 frame 并调用 `gpui_ios_layout_view`。
 - 生命周期：`applicationDidBecomeActive` / `WillResignActive` / `WillEnterForeground` / `DidEnterBackground` / `WillTerminate`
   转发到 `gpui_ios_*`；`openURL` 转发 `gpui_ios_handle_open_url` 供 deeplink 包分发。
-- `Embedding.h` 是 Swift 桥接头，引入 `gpui_ios.h` 并声明本应用的 `zhuye_ios_register_app` / `zhuye_ios_run`。
+- `Embedding.h` 是 Swift 桥接头，引入 `gpui_ios.h` 并声明本应用的 `zhuye_ios_*` 注册与回调接口。
 - `project.yml`（XcodeGen）：静态链接 `target/<ZHUYE_RUST_TARGET>/<debug|release>/libzhuye_mobile_app.a`
   （`-force_load` + `-ObjC` + 框架列表，关闭 `ENABLE_DEBUG_DYLIB`、`DEAD_CODE_STRIPPING`），`ARCHS`/`VALID_ARCHS` 由
   `ZHUYE_ARCHS` 注入，生成共享 scheme `ZhuYeMobile`。
 - `Info.plist`：ATS 放开明文（`NSAllowsArbitraryLoads`，不并设会导致其失效的 `NSAllowsLocalNetworking`；仅针对 remote-connect 的明文 HTTP/WS，
-  应用内 HTTPS 仍由 rustls 校验）、`NSLocalNetworkUsageDescription`、`CADisableMinimumFrameDurationOnPhone`、
+  应用内 HTTPS 仍由 rustls 校验）、`NSLocalNetworkUsageDescription`、`NSCameraUsageDescription`、`CADisableMinimumFrameDurationOnPhone`、
   `UIRequiresFullScreen`、`zhuye` URL scheme、竖屏 + 左右横屏。
 
 ### Android（`platform/android/gradle/`）
 
 - 清单：`dev.gpui.mobile.GpuiActivity`（gpui-mobile 的 NativeActivity 子类，含 IME 合成），`android.app.lib_name=${nativeLibraryName}`
   → `zhuye_mobile_app`；`zhuye` scheme 深链；`configChanges` 覆盖旋转/键盘/暗色/字号/语言/方向等（规避 gpui-mobile 重建 Activity panic）；
-  `usesCleartextTraffic=true`（理由同上）。
-- `app/build.gradle.kts`：AGP 9.1.0（需 `build-tools;36.0.0`），compileSdk/targetSdk 34，minSdk 26，Java 17；`java.srcDirs` 直接引用
+  `usesCleartextTraffic=true`（理由同上）；`CAMERA` 权限与可选 `uses-feature`，注册独立 `com.asketisch.zhuyemobile.QrScannerActivity`。
+- `app/src/main/java/com/asketisch/zhuyemobile/`：
+  - `QrScannerActivity.java`：`Camera2` + `com.google.zxing:core:3.5.3`（纯 Java 离线解码，兼容无 GMS 机型），支持运行时权限、手电筒与反色二维码识别。
+  - `TokenStore.java`：`AndroidKeyStore`（AES-256-GCM）加解密口令并存入 `MODE_PRIVATE` `SharedPreferences`。
+- `app/build.gradle.kts`：AGP 9.1.0（需 `build-tools;36.0.0`），compileSdk/targetSdk 34，minSdk 26，Java 17；`java.srcDirs` 包含本应用 `src/main/java` 以及
   `-PGPUI_MOBILE_SRC` 下的 `android/java` 与已启用包（clipboard、deeplink）的 Java 胶水；`-Pzhuye.abis` 决定 `abiFilters`
-  与 jniLibs 保留调试符号列表；依赖 `androidx.core` 与 `core-splashscreen`。资产 `assets/fonts/NotoColorEmoji.ttf`（CBDT）
+  与 jniLibs 保留调试符号列表；依赖 `androidx.core`、`core-splashscreen` 与 `com.google.zxing:core:3.5.3`。资产 `assets/fonts/NotoColorEmoji.ttf`（CBDT）
   供 gpui-mobile 在 Android 13+ 上提供可渲染的 emoji，`OFL.txt` 随附。
 - 构建链：`cargo ndk -t <abi> --platform 26 -o app/src/main/jniLibs build -p zhuye-mobile-app --lib [--release]`
   → `./gradlew assembleDebug|Release`。

@@ -85,9 +85,10 @@ pub enum Route {
     PeerDetail {
         peer_id: String,
     },
-    /// 添加设备；`prefill` 为深链带来的配对链接。
+    /// 添加设备；`prefill` 为深链或扫码带来的配对链接，`auto_probe` 为真时进入后自动测试连接。
     AddPeer {
         prefill: Option<String>,
+        auto_probe: bool,
     },
     Chat {
         peer_id: String,

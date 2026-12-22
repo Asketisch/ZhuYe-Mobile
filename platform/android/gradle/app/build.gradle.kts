@@ -100,6 +100,7 @@ android {
             // 不复制到仓库里，升级 gpui-mobile 时自动跟随。
             val crateSrc = File(gpuiMobileSrc, "src")
             java.srcDirs(
+                "src/main/java",
                 File(crateSrc, "android/java"),
                 File(crateSrc, "packages/clipboard/java"),
                 File(crateSrc, "packages/deeplink/java"),
@@ -126,4 +127,6 @@ dependencies {
     // GpuiActivity 用 SplashScreen 兼容库把启动画面保持到 Rust 侧初始化完成。
     implementation("androidx.core:core:1.12.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
+    // 离线 QR 码解码（纯 Java，Apache-2.0，不依赖 Google Play Services）。
+    implementation("com.google.zxing:core:3.5.3")
 }

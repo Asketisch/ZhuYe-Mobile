@@ -15,7 +15,7 @@ use zhuye_mobile_core::{
 
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
-use crate::ui::{card, error_box, page, section_title};
+use crate::ui::{card, error_box, page, scan_qr_icon, section_title};
 
 /// 一次「测试连接」的结果。
 type Report = Result<ProbeReport, String>;
@@ -29,6 +29,8 @@ pub struct AddPeerView {
     label: Entity<InputState>,
     /// 当前输入解析出的连接信息；`None` 表示还无法识别。
     draft: Option<PairingDraft>,
+    /// 当新输入未带口令且命中已保存设备时，是否保留其既有口令。
+    keep_existing_token: bool,
     link_error: Option<String>,
     report: Option<Report>,
     testing: bool,
@@ -41,6 +43,7 @@ impl AddPeerView {
     pub fn new(
         app: Entity<AppState>,
         prefill: Option<String>,
+        auto_probe: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -83,6 +86,7 @@ impl AddPeerView {
             manual_token,
             label,
             draft: None,
+            keep_existing_token: true,
             link_error: None,
             report: None,
             testing: false,
@@ -90,6 +94,9 @@ impl AddPeerView {
             _subscriptions: subscriptions,
         };
         this.reparse(cx);
+        if auto_probe && this.draft.is_some() {
+            this.test_connection(cx);
+        }
         this
     }
 
@@ -117,7 +124,13 @@ impl AddPeerView {
         let token = self.manual_token.read(cx).value().trim().to_owned();
         let (parsed, err_msg) = if !link_text.is_empty() {
             match parse_pairing_input(&link_text) {
-                Ok(draft) => (Some(draft), None),
+                Ok(mut draft) => {
+                    // 链接本身未带 token 时，允许用户通过下方「口令」栏补填一次。
+                    if draft.auth_token.is_none() && !token.is_empty() {
+                        draft.auth_token = Some(token);
+                    }
+                    (Some(draft), None)
+                }
                 Err(e) => (None, Some(e.to_string())),
             }
         } else if !addr.is_empty() {
@@ -134,12 +147,42 @@ impl AddPeerView {
             (None, None)
         };
         self.link_error = err_msg;
+        self.keep_existing_token = true;
         // 任何修改都让上次的测试结果与在途探测失效。
         self.probe_seq = self.probe_seq.wrapping_add(1);
         self.testing = false;
         self.report = None;
         self.draft = parsed;
         cx.notify();
+    }
+
+    fn existing_peer(&self, base_url: &str, cx: &App) -> Option<PeerConfig> {
+        self.app
+            .read(cx)
+            .peers
+            .iter()
+            .find(|p| p.base_url == base_url)
+            .cloned()
+    }
+
+    /// 计算实际生效的草稿，并标记是否沿用了本机已保存的口令。
+    fn effective_draft(&self, cx: &App) -> Option<(PairingDraft, bool)> {
+        let mut draft = self.draft.clone()?;
+        let reused = if draft.auth_token.is_none() && self.keep_existing_token {
+            if let Some(tok) = self
+                .existing_peer(&draft.base_url, cx)
+                .and_then(|p| p.auth_token)
+                .filter(|t| !t.trim().is_empty())
+            {
+                draft.auth_token = Some(tok);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        Some((draft, reused))
     }
 
     fn paste_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,11 +199,27 @@ impl AddPeerView {
         }
     }
 
+    fn start_scan(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = platform::start_qr_scan() {
+            self.app
+                .update(cx, |app, cx| app.toast(ToastLevel::Error, err, cx));
+        }
+    }
+
+    fn clear_saved_token(&mut self, cx: &mut Context<Self>) {
+        self.keep_existing_token = false;
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        self.testing = false;
+        self.report = None;
+        cx.notify();
+    }
+
     /// `GET /status` + `GET /mobile/api/bootstrap`：验证可达、鉴权，并显示桌面端信息。
     fn test_connection(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.draft.clone() else {
+        let Some((draft, _)) = self.effective_draft(cx) else {
             return;
         };
+        let has_token = draft.auth_token.is_some();
         self.probe_seq = self.probe_seq.wrapping_add(1);
         let seq = self.probe_seq;
         match PeerClient::with_endpoint(&draft.base_url, draft.auth_token.as_deref()) {
@@ -177,7 +236,13 @@ impl AddPeerView {
                             return;
                         }
                         this.testing = false;
-                        this.report = Some(result.map_err(|e| e.to_string()));
+                        this.report = Some(result.map_err(|e| {
+                            if e.is_auth_rejected() && !has_token {
+                                "桌面端要求口令：请在桌面端开启「二维码包含 Token」后重新扫码，或在上方「口令」栏填写一次（保存后免重扫）。".to_string()
+                            } else {
+                                e.to_string()
+                            }
+                        }));
                         cx.notify();
                     },
                 );
@@ -190,20 +255,29 @@ impl AddPeerView {
         let Some(draft) = self.draft.clone() else {
             return;
         };
+        let existing = self.existing_peer(&draft.base_url, cx);
         let label = self.label.read(cx).value().trim().to_owned();
-        let mut peer =
-            PeerConfig::from_draft(&draft, (!label.is_empty()).then_some(label.as_str()));
-        // 同一地址重复添加时沿用旧 id，相当于更新口令 / 名称。
-        if let Some(existing) = self
-            .app
-            .read(cx)
-            .peers
-            .iter()
-            .find(|p| p.base_url == peer.base_url)
-        {
-            peer.id = existing.id.clone();
-            peer.created_at_ms = existing.created_at_ms;
-        }
+        let report_host = match &self.report {
+            Some(Ok(report)) => report
+                .bootstrap
+                .as_ref()
+                .map(|b| b.host_name.trim())
+                .filter(|n| !n.is_empty()),
+            _ => None,
+        };
+        let explicit_label = if !label.is_empty() {
+            Some(label.as_str())
+        } else if existing.is_none() {
+            report_host
+        } else {
+            None
+        };
+        let peer = PeerConfig::merge_from_draft(
+            existing.as_ref(),
+            &draft,
+            explicit_label,
+            self.keep_existing_token,
+        );
         let status = match &self.report {
             Some(Ok(report)) => Some(report.status.clone()),
             _ => None,
@@ -233,10 +307,10 @@ impl EventEmitter<Nav> for AddPeerView {}
 impl Render for AddPeerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let can_save = self.draft.is_some() && !self.testing;
-        let draft = self.draft.clone();
+        let effective = self.effective_draft(cx);
+        let can_save = effective.is_some() && !self.testing;
         page("add-peer-page")
-            .child(section_title("粘贴配对链接", cx))
+            .child(section_title("扫码或粘贴配对链接", cx))
             .child(
                 div()
                     .flex()
@@ -244,12 +318,30 @@ impl Render for AddPeerView {
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Textarea::new(&self.link)))
                     .child(
-                        Button::new("pair-paste")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label("粘贴")
-                            .on_click(cx.listener(|this, _, window, cx| this.paste_link(window, cx))),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Button::new("pair-scan")
+                                    .outline()
+                                    .small()
+                                    .icon(scan_qr_icon())
+                                    .label("扫码")
+                                    .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
+                            )
+                            .child(
+                                Button::new("pair-paste")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label("粘贴")
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.paste_link(window, cx)
+                                        }),
+                                    ),
+                            ),
                     ),
             )
             .children(self.link_error.clone().map(|msg| error_box(msg, cx)))
@@ -260,7 +352,11 @@ impl Render for AddPeerView {
                     .child(field_row("口令", &self.manual_token, cx))
                     .child(field_row("名称", &self.label, cx)),
             )
-            .children(draft.as_ref().map(|draft| self.draft_box(draft, cx)))
+            .children(
+                effective
+                    .as_ref()
+                    .map(|(draft, reused)| self.draft_box(draft, *reused, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -272,7 +368,7 @@ impl Render for AddPeerView {
                             .label(if self.testing { "连接中…" } else { "测试连接" })
                             .loading(self.testing)
                             .loading_icon(IconName::LoaderCircle)
-                            .disabled(draft.is_none() || self.testing)
+                            .disabled(effective.is_none() || self.testing)
                             .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
                     )
                     .child(
@@ -289,16 +385,23 @@ impl Render for AddPeerView {
                 Err(message) => error_box(message.clone(), cx),
             }))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "默认信任模式下，同账号的手机经 Tailscale 访问无需口令；桌面端要求口令（或改用「仅 Token」信任模式）时才需填写。",
+                "保存后鉴权会持久化在本机（iOS Keychain / Android Keystore），下次直接点击设备即可连接，无需重复扫码。",
             ))
     }
 }
 
 impl AddPeerView {
-    /// 解析结果的摘要，保存前确认连到哪里。
-    fn draft_box(&self, draft: &PairingDraft, cx: &mut Context<Self>) -> AnyElement {
+    /// 解析结果的摘要，保存前确认连到哪里与是否沿用已保存口令。
+    fn draft_box(
+        &self,
+        draft: &PairingDraft,
+        reused_saved_token: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let token_text = if draft.auth_token.is_some() {
+        let token_text = if reused_saved_token {
+            "已沿用本机保存的口令"
+        } else if draft.auth_token.is_some() {
             "带口令"
         } else {
             "不带口令"
@@ -332,6 +435,15 @@ impl AddPeerView {
                             .child(format!("{} · {}", draft.host_label, token_text)),
                     ),
             )
+            .when(reused_saved_token, |d| {
+                d.child(
+                    Button::new("pair-clear-saved-token")
+                        .ghost()
+                        .small()
+                        .label("清除旧口令")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_saved_token(cx))),
+                )
+            })
             .into_any_element()
     }
 }

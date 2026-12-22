@@ -6,10 +6,14 @@ use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, StyledExt, WindowExt as _,
     dialog::{DialogClose, DialogFooter},
 };
-use zhuye_mobile_core::{PeerConfig, protocol::StatusInfo};
+use zhuye_mobile_core::{
+    PeerConfig,
+    protocol::{StatusInfo, TailscaleTrustMode},
+};
 
+use crate::platform;
 use crate::state::{AppState, Nav, Route, ToastLevel};
-use crate::ui::{empty_hint, keyed, page, pill};
+use crate::ui::{empty_hint, keyed, page, pill, scan_qr_icon};
 
 pub struct PeersView {
     app: Entity<AppState>,
@@ -49,8 +53,18 @@ impl PeersView {
                 &status.model
             });
         }
+        let auth_pill = if peer.has_token() {
+            Some(pill("已保存口令", theme.success))
+        } else if status
+            .as_ref()
+            .is_some_and(|s| s.trust_mode == TailscaleTrustMode::SameUserAuto)
+        {
+            Some(pill("同账号免口令", theme.success))
+        } else {
+            None
+        };
         let pills: Vec<AnyElement> = std::iter::empty()
-            .chain((peer.has_token()).then(|| pill("口令", theme.success)))
+            .chain(auth_pill)
             .chain(
                 status
                     .iter()
@@ -208,6 +222,7 @@ impl Render for PeersView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_sm()
@@ -215,19 +230,40 @@ impl Render for PeersView {
                             .child("已配对的桌面端"),
                     )
                     .child(
-                        Button::new("peer-add")
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("添加")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(Nav::Push(Route::AddPeer { prefill: None }));
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("peer-scan")
+                                    .outline()
+                                    .small()
+                                    .icon(scan_qr_icon())
+                                    .label("扫码")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        if let Err(err) = platform::start_qr_scan() {
+                                            cx.emit(Nav::error(err));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("peer-add")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("添加")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(Nav::Push(Route::AddPeer {
+                                            prefill: None,
+                                            auto_probe: false,
+                                        }));
+                                    })),
+                            ),
                     ),
             )
             .when(items.is_empty(), |d| {
                 d.child(empty_hint(
-                    "还没有设备。\n在桌面端的「远程连接」页点开二维码，把配对链接复制过来即可添加。",
+                    "还没有设备。\n点击「扫码」扫描桌面端二维码（鉴权自动保存，下次直接连接），或粘贴配对链接添加。",
                     cx,
                 ))
             })
