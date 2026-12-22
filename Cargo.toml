@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/zhuye-mobile-core", "crates/zhuye-mobile-app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 # gpui-mobile 要求 Rust 1.100+；本仓库所有 crate 统一沿用。
 rust-version = "1.100"
