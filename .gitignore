@@ -15,3 +15,5 @@
 *.aab
 
 .DS_Store
+
+.agents/
