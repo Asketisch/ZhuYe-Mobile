@@ -117,21 +117,31 @@ impl FileView {
                     let (status_res, file_res) =
                         futures::future::join(client.status(), client.fs_read(&workspace, &path))
                             .await;
-                    (status_res.ok(), file_res)
+                    Ok((status_res.ok(), file_res))
                 } else {
-                    (None, client.fs_read(&workspace, &path).await)
+                    Ok((None, client.fs_read(&workspace, &path).await))
                 }
             },
-            move |this, (peer_status, result), cx| {
+            move |this, result, cx| {
                 if this.request_id != req_id {
                     return;
                 }
+                // 外层 `Err` 是网络任务被取消；内层才是状态与文件各自的请求结果。
+                let (peer_status, content) = match result {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        this.loading = false;
+                        this.error = Some(e.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
                 if let Some(status) = peer_status {
                     this.app
                         .update(cx, |app, cx| app.note_status(&peer_id, status, cx));
                 }
                 this.loading = false;
-                match result {
+                match content {
                     Ok(content) => this.set_content(content, cx),
                     Err(e) => this.error = Some(e.to_string()),
                 }

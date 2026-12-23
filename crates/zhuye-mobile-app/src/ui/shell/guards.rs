@@ -1,6 +1,6 @@
 //! 导航返回拦截：保护文件页未保存更改与保存中状态（M5）。
 
-use gpui::{Context, Window};
+use gpui::{Context, ParentElement, Window};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
     WindowExt as _,
