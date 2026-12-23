@@ -6,11 +6,14 @@
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    Disableable, IconName, Sizable,
+    Disableable, IconName, Sizable, WindowExt as _,
+    dialog::{DialogClose, DialogFooter},
     input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use zhuye_mobile_core::{
-    PairingDraft, PeerClient, PeerConfig, http::ProbeReport, pairing::parse_pairing_input,
+    PairingDraft, PeerClient, PeerConfig,
+    http::ProbeReport,
+    pairing::{classify_endpoint, parse_pairing_input},
 };
 
 use super::add_peer_cards::{draft_box, field_row, report_box, scan_hero_card};
@@ -96,7 +99,12 @@ impl AddPeerView {
             _subscriptions: subscriptions,
         };
         this.reparse(cx);
-        if auto_probe && this.draft.is_some() {
+        if auto_probe
+            && this
+                .draft
+                .as_ref()
+                .is_some_and(|d| !classify_endpoint(&d.base_url).is_plain_public())
+        {
             this.test_connection(cx);
         }
         this
@@ -253,6 +261,80 @@ impl AddPeerView {
         cx.notify();
     }
 
+    fn request_test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((draft, reused)) = self.effective_draft(cx) else {
+            return;
+        };
+        if !classify_endpoint(&draft.base_url).is_plain_public() {
+            self.test_connection(cx);
+            return;
+        }
+        let view = cx.weak_entity();
+        let detail = if reused {
+            "目标地址为公网明文 HTTP，继续探测将把本机已保存的访问口令明文发往该地址，确认继续吗？"
+        } else {
+            "目标地址为公网明文 HTTP，口令与会话内容可能被监听，确认继续探测吗？"
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog.title("公网明文连接风险").child(detail).footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("probe-cancel").label("取消")))
+                    .child(Button::new("probe-ok").danger().label("继续探测").on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.test_connection(cx));
+                            window.close_dialog(cx);
+                        },
+                    )),
+            )
+        });
+    }
+
+    fn request_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.clone() else {
+            return;
+        };
+        let is_public = classify_endpoint(&draft.base_url).is_plain_public();
+        let verified = matches!(self.report, Some(Ok(_)));
+        if !is_public && verified {
+            self.save(cx);
+            return;
+        }
+        let (title, message, ok_label) = if is_public && !verified {
+            (
+                "公网明文且未验证连接",
+                "目标地址为公网明文 HTTP 且尚未验证连接成功，保存后口令与会话可能暴露。确定仍要保存吗？",
+                "仍要保存",
+            )
+        } else if is_public {
+            (
+                "公网明文连接风险",
+                "目标地址为公网明文 HTTP，口令与会话内容可能被监听。建议走 Tailscale 或 HTTPS，确定仍要保存吗？",
+                "仍要保存",
+            )
+        } else {
+            (
+                "尚未验证连接",
+                "当前地址尚未探测成功，保存后可能在连接时失败（适用于桌面端休眠或离线预填）。确定保存吗？",
+                "确认保存",
+            )
+        };
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog.title(title).child(message).footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("save-cancel").label("取消")))
+                    .child(Button::new("save-ok").danger().label(ok_label).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.save(cx));
+                            window.close_dialog(cx);
+                        },
+                    )),
+            )
+        });
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self.draft.clone() else {
             return;
@@ -358,7 +440,9 @@ impl Render for AddPeerView {
                             .loading(self.testing)
                             .loading_icon(IconName::LoaderCircle)
                             .disabled(effective.is_none() || self.testing)
-                            .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_test_connection(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("pair-save")
@@ -366,7 +450,9 @@ impl Render for AddPeerView {
                             .flex_1()
                             .label("保存")
                             .disabled(!can_save)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.request_save(window, cx)),
+                            ),
                     ),
             )
             .children(self.report.as_ref().map(|report| match report {

@@ -114,7 +114,7 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 - 桌面端默认不开启「二维码包含 Token」，若桌面端使用需要口令的信任模式，请开启后再扫码或手动补填一次；重扫无 token 二维码时本机已保存口令会自动保留。
 - 移动端口令存于 iOS Keychain / Android Keystore（AES-256-GCM）；旧版 `peers.json` 明文口令启动时自动迁移。桌面预览仍存于 `0o600` 的 `peers.json`。
 - iOS 后台挂起会断 WS，回前台自动重连并重拉快照。
-- 未做 AAB、iOS 发布签名、生物锁、待审批推送通知、英文界面。Android Release 默认支持 `ANDROID_KEYSTORE_*` 正式签名，未配置时回退 debug keystore 签名。
+- 未做 AAB、iOS 发布签名、生物锁、待审批推送通知、英文界面。Android `v*` tag 发版要求配置 `ANDROID_KEYSTORE_*` 正式签名，仅手动预检与本地未配置时回退 debug keystore 签名。
 - 修复上游 `/v1/identity` 鉴权、网格发现、SSH 主机管理不在本仓库范围。
 
 ## 文档索引

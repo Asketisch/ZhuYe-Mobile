@@ -158,3 +158,52 @@ fn merge_updates_token_or_clears_explicitly() {
     assert_eq!(fresh.label, "mac");
     assert!(fresh.auth_token.is_none());
 }
+
+#[test]
+fn classifies_endpoint_security_accurately() {
+    use super::{EndpointSecurity, classify_endpoint};
+    assert_eq!(
+        classify_endpoint("https://example.com"),
+        EndpointSecurity::Https
+    );
+    assert_eq!(
+        classify_endpoint("http://100.64.0.10:4732"),
+        EndpointSecurity::PlainTailnetOrLoopback
+    );
+    assert_eq!(
+        classify_endpoint("http://mac.tail1234.ts.net:4732"),
+        EndpointSecurity::PlainTailnetOrLoopback
+    );
+    assert_eq!(
+        classify_endpoint("http://[fd7a:115c:a1e0::1]:4732"),
+        EndpointSecurity::PlainTailnetOrLoopback
+    );
+    assert_eq!(
+        classify_endpoint("http://127.0.0.1:4733"),
+        EndpointSecurity::PlainTailnetOrLoopback
+    );
+    assert_eq!(
+        classify_endpoint("http://localhost:4732"),
+        EndpointSecurity::PlainTailnetOrLoopback
+    );
+    assert_eq!(
+        classify_endpoint("http://192.168.1.5:4732"),
+        EndpointSecurity::PlainLan
+    );
+    assert_eq!(
+        classify_endpoint("http://10.0.0.2:4732"),
+        EndpointSecurity::PlainLan
+    );
+    assert_eq!(
+        classify_endpoint("http://mac.local:4732"),
+        EndpointSecurity::PlainLan
+    );
+    assert_eq!(
+        classify_endpoint("http://example.com:4732"),
+        EndpointSecurity::PlainPublic
+    );
+    assert_eq!(
+        classify_endpoint("http://1.1.1.1:4732"),
+        EndpointSecurity::PlainPublic
+    );
+}

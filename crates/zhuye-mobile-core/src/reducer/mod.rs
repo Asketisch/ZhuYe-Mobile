@@ -5,11 +5,16 @@
 
 mod chat_model;
 mod pending;
+mod sync;
 mod text;
 
 pub use chat_model::{ChatItem, ChatModel, Role, ToolState};
 pub use pending::{PendingCard, PendingKind};
+pub use sync::{SnapshotSync, SyncOutcome};
 pub use text::{extract_text, pretty_json};
 
+#[cfg(test)]
+#[path = "sync_tests.rs"]
+mod sync_tests;
 #[cfg(test)]
 mod tests;

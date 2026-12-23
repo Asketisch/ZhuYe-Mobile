@@ -11,7 +11,11 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use zhuye_mobile_core::{MobileError, PeerClient, ops, reducer::ChatModel, ws::SessionSubmitter};
+use zhuye_mobile_core::{
+    MobileError, PeerClient, ops,
+    reducer::{ChatModel, SnapshotSync},
+    ws::SessionSubmitter,
+};
 use zhuye_protocol::Submission;
 
 use crate::platform;
@@ -46,6 +50,8 @@ pub struct ChatView {
     pub(super) composer: Entity<TextareaState>,
     pub(super) link: Link,
     pub(super) writable: bool,
+    /// 是否已拿到桌面端 `/status`；未知时按只读处理并自动拉取。
+    pub(super) status_known: bool,
     /// 桌面端是否开启移动端端点：关闭时没有快照可用，只能靠事件流增量构建。
     pub(super) mobile_web: bool,
     /// 展开的思考块 / 工具调用，按行下标。
@@ -70,9 +76,9 @@ pub struct ChatView {
     pub(super) submitter: Option<SessionSubmitter>,
     /// 是否成功连上过：用于区分首次连接与重连。
     pub(super) ever_opened: bool,
-    /// 快照请求代际号与内容变更计数：防过期快照覆盖更新的 WS 事件或新快照。
+    /// 快照请求代际号与缓冲同步器：防过期快照覆盖更新的 WS 事件或丢掉历史。
     pub(super) snapshot_seq: u64,
-    pub(super) content_seq: u64,
+    pub(super) sync: SnapshotSync,
     pub(super) snapshot_loading: bool,
     /// 会话流代际号：重新打开连接时递增，忽略旧任务事件。
     pub(super) stream_gen: u64,
@@ -104,10 +110,11 @@ impl ChatView {
         });
         let observe_app = cx.observe(&app, |this, app, cx| this.sync_capabilities(&app, cx));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let (writable, mobile_web) = {
+        let (writable, status_known, mobile_web) = {
             let app = app.read(cx);
             (
                 app.can_write(peer_id) && !target.readonly(),
+                app.status_known(peer_id),
                 app.mobile_web_enabled(peer_id),
             )
         };
@@ -120,6 +127,7 @@ impl ChatView {
             composer,
             link: Link::Connecting,
             writable,
+            status_known,
             mobile_web,
             expanded: HashSet::new(),
             responded: HashSet::new(),
@@ -134,7 +142,7 @@ impl ChatView {
             submitter: None,
             ever_opened: false,
             snapshot_seq: 0,
-            content_seq: 0,
+            sync: SnapshotSync::new(),
             snapshot_loading: false,
             stream_gen: 0,
             _subscriptions: vec![subscription, observe_app],
@@ -167,11 +175,6 @@ impl ChatView {
             }
         });
         cx.notify();
-    }
-
-    /// 记录一次本地乐观内容变更，防止在途旧快照回写覆盖。
-    pub(super) fn note_local_content_change(&mut self) {
-        self.content_seq = self.content_seq.wrapping_add(1);
     }
 
     /// 发送一条提交；失败时提示并返回 false。

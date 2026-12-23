@@ -359,6 +359,10 @@ async fn pty_stream_decodes_split_utf8_and_exit() {
     // 第一帧只带「你」的前 2 个字节，尚不能解码；先发上行帧，服务端才会补齐剩余字节。
     pty.input(b"ls\r".to_vec()).unwrap();
     pty.resize(100, 30).unwrap();
+    assert_eq!(
+        tokio::time::timeout(WAIT, pty.recv()).await.unwrap(),
+        Some(PtyEvent::Opened)
+    );
     // 两帧的字节拼成完整的「你好\n」，作为一条输出事件送达，不产生乱码。
     assert_eq!(
         tokio::time::timeout(WAIT, pty.recv())

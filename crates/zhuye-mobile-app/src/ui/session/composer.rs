@@ -72,9 +72,9 @@ impl ChatView {
         if !self.send(sub.clone(), cx) {
             return;
         }
-        // 立即上屏（与 PWA 一致），并记住提交 id 以去重桌面端的回显。
-        self.model.note_user_input(&text, steer, &sub.id);
-        self.note_local_content_change();
+        // 立即上屏（与 PWA 一致），并交由 SnapshotSync 保留至快照确认或回显去重。
+        self.sync
+            .note_local_input(&mut self.model, &text, steer, &sub.id);
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.sync_rows(before, cx);
@@ -162,20 +162,22 @@ impl ChatView {
     pub(super) fn render_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = theme::palette();
         if !self.writable {
-            let reason = if self.target.readonly() {
-                "当前桌面端正在查看另一台远端主机（只读）"
+            let (reason, color) = if self.target.readonly() {
+                ("当前桌面端正在查看另一台远端主机（只读）", p.warn)
+            } else if !self.status_known {
+                ("正在检查桌面端权限…", p.fg_3)
             } else {
-                "只读：桌面端未允许远程写入"
+                ("只读：桌面端未允许远程写入", p.warn)
             };
             return div()
                 .flex_none()
                 .px(px(16.0))
                 .py(px(8.0))
-                .bg(p.warn.opacity(0.08))
+                .bg(color.opacity(0.08))
                 .border_t_1()
-                .border_color(p.warn.opacity(0.22))
+                .border_color(color.opacity(0.22))
                 .text_xs()
-                .text_color(p.warn)
+                .text_color(color)
                 .child(reason)
                 .into_any_element();
         }

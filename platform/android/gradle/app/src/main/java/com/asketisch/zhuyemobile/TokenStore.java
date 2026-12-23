@@ -34,6 +34,12 @@ public final class TokenStore {
     private TokenStore() {
     }
 
+    /**
+     * 读取并解密设备口令。
+     *
+     * <p>返回值约定：{@code null} 表示尚未保存；{@code "OK:<明文>"} 表示成功；
+     * {@code "ERR:<原因>"} 表示本地密文损坏或解密失败（保留原条目，引导用户重新输入/扫码）。
+     */
     public static synchronized String get(Activity activity, String peerId) {
         if (activity == null || peerId == null || peerId.isEmpty()) {
             return null;
@@ -45,8 +51,8 @@ public final class TokenStore {
         }
         int sep = encoded.indexOf(':');
         if (sep <= 0 || sep >= encoded.length() - 1) {
-            prefs.edit().remove(peerId).apply();
-            return null;
+            Log.w(TAG, "设备口令密文格式异常，保留原条目等待用户重设");
+            return "ERR:密文格式异常";
         }
         try {
             byte[] iv = Base64.decode(encoded.substring(0, sep), Base64.NO_WRAP);
@@ -54,11 +60,10 @@ public final class TokenStore {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
             byte[] plain = cipher.doFinal(cipherText);
-            return new String(plain, StandardCharsets.UTF_8);
+            return "OK:" + new String(plain, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.w(TAG, "解密设备口令失败，清理损坏条目", e);
-            prefs.edit().remove(peerId).apply();
-            return null;
+            Log.w(TAG, "解密设备口令失败，保留损坏条目等待用户重设", e);
+            return "ERR:Keystore 解密失败（密钥可能已失效）";
         }
     }
 

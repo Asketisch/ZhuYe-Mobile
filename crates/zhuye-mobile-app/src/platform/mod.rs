@@ -80,27 +80,27 @@ pub fn window_options() -> WindowOptions {
     }
 }
 
-/// 应用数据目录（存放 `peers.json`）。
-pub fn data_dir() -> PathBuf {
+/// 应用数据目录（存放 `peers.json`）；移动端拿不到系统支持目录时直接报错，避免静默落到临时目录。
+pub fn data_dir() -> Result<PathBuf, String> {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         gpui_mobile::packages::path_provider::support_directory()
             .map(|dir| dir.join("zhuye-mobile"))
-            .unwrap_or_else(|e| {
-                log::error!("获取应用数据目录失败，临时回退到临时目录：{e}");
-                std::env::temp_dir().join("zhuye-mobile")
-            })
+            .map_err(|e| format!("获取应用数据目录失败：{e}"))
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         // 桌面预览：沿用系统惯例放在用户的 Application Support（macOS）或 ~/.local/share 下。
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let home = std::env::var("HOME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| "环境变量 HOME 未设置，无法确定数据目录".to_string())?;
         let base = if cfg!(target_os = "macos") {
             format!("{home}/Library/Application Support")
         } else {
             format!("{home}/.local/share")
         };
-        PathBuf::from(base).join("ZhuYe-Mobile")
+        Ok(PathBuf::from(base).join("ZhuYe-Mobile"))
     }
 }
 
@@ -205,8 +205,8 @@ pub fn apply_system_chrome(cx: &App) {
     }
 }
 
-/// 给 GPUI 的图片加载装上仅使用内置 Mozilla 根证书的 reqwest 客户端，
-/// 与核心数据通道共用同一个 tokio 运行时，不关闭证书校验、不走系统代理。
+/// 给 GPUI 安装默认禁用第三方远程图片加载的 HTTP 客户端适配器（M7），
+/// 避免引入 `gpui-kit-native-http` 及其系统根证书 / SOCKS 依赖。
 pub fn install_http_client(runtime: RuntimeHandle, cx: &mut App) {
     http_client::install(runtime, cx);
 }

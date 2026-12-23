@@ -33,6 +33,8 @@ pub struct FileView {
     dirty: bool,
     loading: bool,
     saving: bool,
+    /// 文件读取请求代际号：避免连续重试时旧响应覆盖新结果。
+    request_id: u64,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -72,11 +74,16 @@ impl FileView {
             dirty: false,
             loading: true,
             saving: false,
+            request_id: 0,
             error: None,
             _subscriptions: vec![subscription, observe_app],
         };
         this.load(cx);
         this
+    }
+
+    pub(crate) fn save_state(&self) -> (bool, bool) {
+        (self.saving, self.dirty)
     }
 
     fn writable(&self, cx: &gpui::App) -> bool {
@@ -93,16 +100,36 @@ impl FileView {
                 return;
             }
         };
+        self.request_id = self.request_id.wrapping_add(1);
+        let req_id = self.request_id;
         self.loading = true;
         self.error = None;
         let workspace = self.workspace.clone();
         let path = self.path.clone();
+        let need_status = !self.app.read(cx).status_known(&self.peer_id);
+        let peer_id = self.peer_id.clone();
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
             cx,
             &runtime,
-            async move { client.fs_read(&workspace, &path).await },
-            |this, result, cx| {
+            async move {
+                if need_status {
+                    let (status_res, file_res) =
+                        futures::future::join(client.status(), client.fs_read(&workspace, &path))
+                            .await;
+                    (status_res.ok(), file_res)
+                } else {
+                    (None, client.fs_read(&workspace, &path).await)
+                }
+            },
+            move |this, (peer_status, result), cx| {
+                if this.request_id != req_id {
+                    return;
+                }
+                if let Some(status) = peer_status {
+                    this.app
+                        .update(cx, |app, cx| app.note_status(&peer_id, status, cx));
+                }
                 this.loading = false;
                 match result {
                     Ok(content) => this.set_content(content, cx),
@@ -305,7 +332,11 @@ impl Render for FileView {
             meta.push(pill("已截断", p.warn));
         }
         if !writable {
-            meta.push(pill("只读", p.warn));
+            if self.app.read(cx).status_known(&self.peer_id) {
+                meta.push(pill("只读", p.warn));
+            } else {
+                meta.push(pill("检测权限中", p.fg_4));
+            }
         }
 
         let mut bar = header_bar()

@@ -39,6 +39,20 @@ pub enum MobileError {
     /// WebSocket 通道关闭或协议错误。
     #[error("{0}")]
     Stream(String),
+    /// 桌面端响应体超过客户端安全上限。
+    #[error("桌面端返回内容过大（超过 {}），已中止加载", format_byte_limit(*.limit_bytes))]
+    ResponseTooLarge { limit_bytes: usize },
+}
+
+fn format_byte_limit(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= 1024 && bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 impl MobileError {

@@ -3,6 +3,7 @@
 //! 只有栈顶屏幕会被渲染；被盖住的屏幕实体仍然存活（例如切到文件页时聊天流继续接收事件），
 //! 回到前台时整体重绘。屏幕之间不互相引用，一律通过 [`Nav`] 事件交给这里处理。
 
+mod guards;
 mod screen;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod seed;
@@ -67,6 +68,10 @@ pub struct AppShell {
 impl AppShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app = cx.new(AppState::new);
+        let warnings = app.update(cx, |state, _| state.take_startup_warnings());
+        for msg in warnings {
+            app.update(cx, |state, cx| state.toast(ToastLevel::Error, msg, cx));
+        }
         platform::install_http_client(app.read(cx).runtime.clone(), cx);
         let observe_app = cx.observe(&app, |_, _, cx| cx.notify());
         let focus_handle = cx.focus_handle();
@@ -94,11 +99,11 @@ impl AppShell {
         this.poll_native_events(cx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         seed::apply_seed(&mut this, window, cx);
-        // 启动时带来的深链：`zhuye://add?url=…` 直接进添加设备页并预填。
+        // 启动时带来的外部深链：仅预填地址，不自动探测，防止恶意网页借机发起请求或携带已存口令（M1）。
         if let Some(link) = platform::init_deep_links()
             && let Some(prefill) = platform::parse_deep_link(&link)
         {
-            this.open_deep_link(prefill, true, window, cx);
+            this.open_deep_link(prefill, false, window, cx);
         }
         window.focus(&this.focus_handle, cx);
         this
@@ -147,7 +152,7 @@ impl AppShell {
         while let Some(link) =
             platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link))
         {
-            self.open_deep_link(link, true, window, cx);
+            self.open_deep_link(link, false, window, cx);
         }
         while let Some(result) = platform::take_pending_scan() {
             self.handle_scan_result(result, window, cx);
@@ -208,7 +213,7 @@ impl AppShell {
                             shell
                                 .update(cx, |shell, cx| {
                                     if let Some(link) = link {
-                                        shell.open_deep_link(link, true, window, cx);
+                                        shell.open_deep_link(link, false, window, cx);
                                     }
                                     if let Some(result) = scan {
                                         shell.handle_scan_result(result, window, cx);
@@ -229,7 +234,7 @@ impl AppShell {
     fn handle_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
         match nav {
             Nav::Push(route) => self.push(route, window, cx),
-            Nav::Pop => self.pop(window, cx),
+            Nav::Pop => self.request_pop(window, cx),
             Nav::Replace(route) => {
                 if self.stack.len() > 1 {
                     self.stack.pop();
@@ -319,7 +324,7 @@ impl AppShell {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
-            BackAction::Pop => self.pop(window, cx),
+            BackAction::Pop => self.request_pop(window, cx),
             BackAction::Background => {
                 // 已在根屏：按系统惯例退到后台（不杀进程，回前台时走可见性刷新）。
                 platform::move_task_to_back();
@@ -390,9 +395,9 @@ impl Render for AppShell {
                                     .small()
                                     .icon(IconName::ArrowLeft)
                                     .accessibility_label("返回")
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.pop(window, cx)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.request_pop(window, cx)
+                                    })),
                             )
                         })
                         .child(

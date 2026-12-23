@@ -295,6 +295,10 @@ impl ChatModel {
         self.revision += 1;
     }
 
+    pub(super) fn remember_submission_id(&mut self, submission_id: &str) {
+        self.record_submission_id(submission_id);
+    }
+
     pub fn pending(&self, request_id: &str) -> Option<&PendingCard> {
         self.pending.iter().find(|c| c.request_id == request_id)
     }

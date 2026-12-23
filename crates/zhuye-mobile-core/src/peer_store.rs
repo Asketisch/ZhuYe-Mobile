@@ -1,6 +1,7 @@
 //! 设备列表持久化：`peers.json`（应用数据目录，原子写、仅本用户可读）。
 //!
-//! v1 把访问口令与设备信息一起存放在应用私有目录（由 OS 沙箱保护）；Keychain / Keystore 列为后续事项。
+//! 移动端口令由应用层系统密钥库（iOS Keychain / Android Keystore）托管，本模块只存设备元信息；
+//! 桌面预览端仍可把口令存于 `0o600` 的 `peers.json`。
 
 use std::fs;
 use std::io::Write as _;

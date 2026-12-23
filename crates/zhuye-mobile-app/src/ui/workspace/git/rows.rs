@@ -214,13 +214,21 @@ pub(super) fn entry_row(
         .into_any_element()
 }
 
+/// 单文件展开 Diff 最多渲染的行数，防止超大改动拖慢界面。
+const MAX_DIFF_LINES: usize = 500;
+
 /// 凹陷 `#151514` Diff 面板：增删行 14% 柔和底色，12px 等宽字体与横向滚动。
 fn diff_panel(path: &str, sections: &[&FileDiff], mono: gpui::SharedString) -> AnyElement {
     let p = theme::palette();
-    let lines: Vec<AnyElement> = sections
+    let all_lines: Vec<_> = sections
         .iter()
         .flat_map(|section| section.lines.iter())
         .filter(|line| line.kind != DiffLineKind::Meta)
+        .collect();
+    let omitted = all_lines.len().saturating_sub(MAX_DIFF_LINES);
+    let mut lines: Vec<AnyElement> = all_lines
+        .into_iter()
+        .take(MAX_DIFF_LINES)
         .map(|line| {
             let (marker, color, tint) = match line.kind {
                 DiffLineKind::Add => ("+", p.diff_add, Some(p.diff_add)),
@@ -253,6 +261,18 @@ fn diff_panel(path: &str, sections: &[&FileDiff], mono: gpui::SharedString) -> A
                 .into_any_element()
         })
         .collect();
+    if omitted > 0 {
+        lines.push(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .text_color(p.fg_4)
+                .child(format!(
+                    "…（已省略剩余 {omitted} 行，请在桌面端查看完整改动）"
+                ))
+                .into_any_element(),
+        );
+    }
     code_surface()
         .overflow_hidden()
         .child(

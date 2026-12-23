@@ -289,6 +289,85 @@ impl PeerConfig {
     }
 }
 
+/// 配对地址的传输安全分级（M6）：仅提醒与二次确认，不改动 OS 明文开关（红线 #2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointSecurity {
+    /// HTTPS（走 rustls + 内置根证书校验）。
+    Https,
+    /// Tailscale 网段（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`、`*.ts.net`）或本机回环明文 HTTP。
+    PlainTailnetOrLoopback,
+    /// 局域网私有网段明文 HTTP（RFC1918 / ULA / `.local` / link-local）。
+    PlainLan,
+    /// 公网主机或未知域名明文 HTTP。
+    PlainPublic,
+}
+
+impl EndpointSecurity {
+    pub fn is_plain_public(self) -> bool {
+        self == Self::PlainPublic
+    }
+
+    pub fn is_plain_non_tailnet(self) -> bool {
+        matches!(self, Self::PlainLan | Self::PlainPublic)
+    }
+}
+
+/// 按协议与主机范围分类 `base_url`。
+pub fn classify_endpoint(base_url: &str) -> EndpointSecurity {
+    let Ok(parsed) = Url::parse(base_url.trim()) else {
+        return EndpointSecurity::PlainPublic;
+    };
+    if parsed.scheme().eq_ignore_ascii_case("https") {
+        return EndpointSecurity::Https;
+    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').trim_matches(['[', ']']))
+        .filter(|h| !h.is_empty())
+    else {
+        return EndpointSecurity::PlainPublic;
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".ts.net") {
+        return EndpointSecurity::PlainTailnetOrLoopback;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => classify_ipv4(v4),
+            std::net::IpAddr::V6(v6) => classify_ipv6(v6),
+        };
+    }
+    if lower.ends_with(".local") || lower.ends_with(".lan") || lower.ends_with(".home.arpa") {
+        return EndpointSecurity::PlainLan;
+    }
+    EndpointSecurity::PlainPublic
+}
+
+fn classify_ipv4(ip: std::net::Ipv4Addr) -> EndpointSecurity {
+    let [a, b, _, _] = ip.octets();
+    if ip.is_loopback() || (a == 100 && (64..=127).contains(&b)) {
+        EndpointSecurity::PlainTailnetOrLoopback
+    } else if ip.is_private() || ip.is_link_local() {
+        EndpointSecurity::PlainLan
+    } else {
+        EndpointSecurity::PlainPublic
+    }
+}
+
+fn classify_ipv6(ip: std::net::Ipv6Addr) -> EndpointSecurity {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return classify_ipv4(v4);
+    }
+    let segs = ip.segments();
+    if ip.is_loopback() || (segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0) {
+        EndpointSecurity::PlainTailnetOrLoopback
+    } else if ip.is_unique_local() || ip.is_unicast_link_local() {
+        EndpointSecurity::PlainLan
+    } else {
+        EndpointSecurity::PlainPublic
+    }
+}
+
 #[cfg(test)]
 #[path = "pairing_tests.rs"]
 mod tests;

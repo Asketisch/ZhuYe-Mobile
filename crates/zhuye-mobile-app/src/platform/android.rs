@@ -117,8 +117,12 @@ pub(crate) fn token_load(peer_id: &str) -> Result<Option<String>, String> {
         if obj.is_null() {
             return Ok(None);
         }
-        let value = gpui_mobile::android::jni::get_string(env, &obj);
-        Ok((!value.is_empty()).then_some(value))
+        let raw = gpui_mobile::android::jni::get_string(env, &obj);
+        if let Some(err) = raw.strip_prefix("ERR:") {
+            return Err(err.to_owned());
+        }
+        let value = raw.strip_prefix("OK:").unwrap_or(&raw);
+        Ok((!value.is_empty()).then_some(value.to_owned()))
     })
 }
 

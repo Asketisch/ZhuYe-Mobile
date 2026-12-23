@@ -17,6 +17,7 @@
 
 pub mod error;
 pub mod http;
+mod http_limit;
 pub mod ops;
 pub mod pairing;
 pub mod peer_store;

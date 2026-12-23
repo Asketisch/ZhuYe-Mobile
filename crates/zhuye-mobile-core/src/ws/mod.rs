@@ -15,4 +15,6 @@ pub(crate) use util::redact_query_token;
 #[cfg(test)]
 mod bind_tests;
 #[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
 mod tests;

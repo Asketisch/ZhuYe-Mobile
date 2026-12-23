@@ -6,7 +6,11 @@ use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, StyledExt,
     input::{Input, InputState},
 };
-use zhuye_mobile_core::{PairingDraft, http::ProbeReport};
+use zhuye_mobile_core::{
+    PairingDraft,
+    http::ProbeReport,
+    pairing::{EndpointSecurity, classify_endpoint},
+};
 
 use super::AddPeerView;
 use crate::theme::{self, CARD_RADIUS};
@@ -107,54 +111,105 @@ pub(super) fn draft_box(
     } else {
         ("无口令", p.fg_3)
     };
+    let security = classify_endpoint(&draft.base_url);
+    let security_pill = match security {
+        EndpointSecurity::Https => Some(pill("HTTPS", p.ok)),
+        EndpointSecurity::PlainTailnetOrLoopback => None,
+        EndpointSecurity::PlainLan => Some(pill("局域网明文 HTTP", p.warn)),
+        EndpointSecurity::PlainPublic => Some(pill("公网明文 HTTP", p.danger)),
+    };
+    let warning = match security {
+        EndpointSecurity::PlainLan => {
+            Some("建议优先走 Tailscale 或 HTTPS，避免局域网明文传输口令与会话。")
+        }
+        EndpointSecurity::PlainPublic => {
+            Some("警告：公网明文 HTTP 会暴露访问口令与会话内容，请确认目标可信。")
+        }
+        _ => None,
+    };
     div()
         .w_full()
         .flex()
-        .items_center()
-        .gap(px(10.0))
+        .flex_col()
+        .gap(px(6.0))
         .p(px(12.0))
         .rounded(px(CARD_RADIUS))
         .border_1()
-        .border_color(p.line_subtle)
+        .border_color(if security.is_plain_public() {
+            p.danger.opacity(0.45)
+        } else if security.is_plain_non_tailnet() {
+            p.warn.opacity(0.35)
+        } else {
+            p.line_subtle
+        })
         .bg(p.surface)
-        .child(status_dot(p.ok, 8.0))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(3.0))
+                .items_center()
+                .gap(px(10.0))
+                .child(status_dot(
+                    if security.is_plain_public() {
+                        p.danger
+                    } else if security.is_plain_non_tailnet() {
+                        p.warn
+                    } else {
+                        p.ok
+                    },
+                    8.0,
+                ))
                 .child(
                     div()
-                        .font_family(mono)
-                        .text_xs()
-                        .text_color(p.fg)
-                        .truncate()
-                        .child(draft.base_url.clone()),
-                )
-                .child(
-                    div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap(px(3.0))
                         .child(
                             div()
+                                .font_family(mono)
                                 .text_xs()
-                                .text_color(p.fg_4)
-                                .child(draft.host_label.clone()),
+                                .text_color(p.fg)
+                                .truncate()
+                                .child(draft.base_url.clone()),
                         )
-                        .child(pill(token_text, token_color)),
-                ),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.fg_4)
+                                        .child(draft.host_label.clone()),
+                                )
+                                .child(pill(token_text, token_color))
+                                .children(security_pill),
+                        ),
+                )
+                .when(reused_saved_token, |d| {
+                    d.child(
+                        Button::new("pair-clear-saved-token")
+                            .ghost()
+                            .xsmall()
+                            .label("清除旧口令")
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_saved_token(cx))),
+                    )
+                }),
         )
-        .when(reused_saved_token, |d| {
+        .when_some(warning, |d, text| {
             d.child(
-                Button::new("pair-clear-saved-token")
-                    .ghost()
-                    .xsmall()
-                    .label("清除旧口令")
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_saved_token(cx))),
+                div()
+                    .text_xs()
+                    .text_color(if security.is_plain_public() {
+                        p.danger
+                    } else {
+                        p.warn
+                    })
+                    .child(text),
             )
         })
         .into_any_element()

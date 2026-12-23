@@ -22,6 +22,12 @@ const PING_INTERVAL: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(50);
 const MIN_COLS: u16 = 10;
 const MIN_ROWS: u16 = 4;
+/// 终端上行命令队列上限。
+const CMD_CHANNEL_CAP: usize = 128;
+/// 终端下行事件队列上限。
+const EVENT_CHANNEL_CAP: usize = 256;
+/// 界面消费跟不上时，在任务内合并连续输出的最大字节数；超限后主动断开防止 OOM。
+const MAX_BACKLOG_BYTES: usize = 512 * 1024;
 
 /// 界面层发给终端流的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,41 +39,53 @@ pub enum PtyCommand {
 /// 终端流推给界面层的事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PtyEvent {
+    /// WS 握手已成功（服务端随后执行 `LocalPtyStart`，失败时仍会推 `Error` + `Closed`）。
+    Opened,
     Output(String),
-    Exit { code: Option<i32> },
+    Exit {
+        code: Option<i32>,
+    },
     Error(String),
     Closed,
 }
 
 /// 一条运行中的终端流。
 pub struct PtyStream {
-    cmd_tx: mpsc::UnboundedSender<PtyCommand>,
-    events: mpsc::UnboundedReceiver<PtyEvent>,
+    cmd_tx: mpsc::Sender<PtyCommand>,
+    events: mpsc::Receiver<PtyEvent>,
 }
 
 /// 终端流的发送端；可克隆，与事件接收端分开持有。
 #[derive(Debug, Clone)]
 pub struct PtySender {
-    cmd_tx: mpsc::UnboundedSender<PtyCommand>,
+    cmd_tx: mpsc::Sender<PtyCommand>,
 }
 
 impl PtySender {
     pub fn input(&self, bytes: Vec<u8>) -> Result<(), MobileError> {
-        self.cmd_tx
-            .send(PtyCommand::Input(bytes))
-            .map_err(|_| MobileError::Stream("终端流已结束".into()))
+        self.try_send(PtyCommand::Input(bytes))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), MobileError> {
-        self.cmd_tx
-            .send(PtyCommand::Resize { cols, rows })
-            .map_err(|_| MobileError::Stream("终端流已结束".into()))
+        self.try_send(PtyCommand::Resize { cols, rows })
+    }
+
+    fn try_send(&self, cmd: PtyCommand) -> Result<(), MobileError> {
+        match self.cmd_tx.try_send(cmd) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(MobileError::Stream("终端发送队列已满，请稍后重试".into()))
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(MobileError::Stream("终端流已结束".into()))
+            }
+        }
     }
 }
 
 /// 终端流的事件接收端。
 pub struct PtyEvents {
-    events: mpsc::UnboundedReceiver<PtyEvent>,
+    events: mpsc::Receiver<PtyEvent>,
 }
 
 impl PtyEvents {
@@ -90,8 +108,8 @@ impl PtyStream {
         cols: u16,
         rows: u16,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
+        let (ev_tx, ev_rx) = mpsc::channel(EVENT_CHANNEL_CAP);
         let params = vec![
             ("workspace", workspace.trim().to_string()),
             ("cols", cols.max(MIN_COLS).to_string()),
@@ -144,11 +162,7 @@ impl PtyStream {
     }
 }
 
-async fn run_loop(
-    url: String,
-    mut cmds: mpsc::UnboundedReceiver<PtyCommand>,
-    ev: mpsc::UnboundedSender<PtyEvent>,
-) {
+async fn run_loop(url: String, mut cmds: mpsc::Receiver<PtyCommand>, ev: mpsc::Sender<PtyEvent>) {
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(url.as_str(), None, true),
@@ -156,25 +170,33 @@ async fn run_loop(
     .await;
     let ws = match connected {
         Err(_) => {
-            let _ = ev.send(PtyEvent::Error("连接超时（>10s）".into()));
-            let _ = ev.send(PtyEvent::Closed);
+            let _ = ev.send(PtyEvent::Error("连接超时（>10s）".into())).await;
+            let _ = ev.send(PtyEvent::Closed).await;
             return;
         }
         Ok(Err(e)) => {
-            let _ = ev.send(PtyEvent::Error(describe_ws_error(e)));
-            let _ = ev.send(PtyEvent::Closed);
+            let _ = ev.send(PtyEvent::Error(describe_ws_error(e))).await;
+            let _ = ev.send(PtyEvent::Closed).await;
             return;
         }
         Ok(Ok((ws, _))) => ws,
     };
+    if ev.send(PtyEvent::Opened).await.is_err() {
+        return;
+    }
 
     let (mut sink, mut stream) = ws.split();
     let mut decoder = IncrementalUtf8::default();
+    let mut backlog = String::new();
     let mut last_rx = Instant::now();
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await;
     loop {
+        if !flush_backlog(&mut backlog, &ev) {
+            let _ = ev.try_send(PtyEvent::Error("终端输出过快，连接已断开".into()));
+            break;
+        }
         tokio::select! {
             cmd = cmds.recv() => match cmd {
                 Some(PtyCommand::Input(bytes)) => {
@@ -210,9 +232,8 @@ async fn run_loop(
                         frame @ WsPtyFrame::Output { .. } => {
                             if let Some(bytes) = frame.output_bytes() {
                                 let text = decoder.push(&bytes);
-                                if !text.is_empty()
-                                    && ev.send(PtyEvent::Output(text)).is_err()
-                                {
+                                if !push_output(&text, &mut backlog, &ev) {
+                                    let _ = ev.try_send(PtyEvent::Error("终端输出过快，连接已断开".into()));
                                     break;
                                 }
                             } else {
@@ -220,53 +241,99 @@ async fn run_loop(
                             }
                         }
                         WsPtyFrame::Exit { code } => {
-                            flush_decoder(&mut decoder, &ev);
-                            let _ = ev.send(PtyEvent::Exit { code });
+                            flush_decoder(&mut decoder, &mut backlog, &ev).await;
+                            let _ = ev.send(PtyEvent::Exit { code }).await;
                             break;
                         }
                         WsPtyFrame::Error { msg } => {
-                            flush_decoder(&mut decoder, &ev);
-                            let _ = ev.send(PtyEvent::Error(translate_server_message(&msg)));
+                            flush_decoder(&mut decoder, &mut backlog, &ev).await;
+                            let _ = ev
+                                .send(PtyEvent::Error(translate_server_message(&msg)))
+                                .await;
                             break;
                         }
                         WsPtyFrame::Input { .. } | WsPtyFrame::Resize { .. } => {}
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
-                    flush_decoder(&mut decoder, &ev);
+                    flush_decoder(&mut decoder, &mut backlog, &ev).await;
                     break;
                 }
                 Some(Ok(_)) => {
                     last_rx = Instant::now();
                 }
                 Some(Err(e)) => {
-                    flush_decoder(&mut decoder, &ev);
+                    flush_decoder(&mut decoder, &mut backlog, &ev).await;
                     let reason = describe_ws_error(e);
                     log::info!("终端流中断：{reason}");
-                    let _ = ev.send(PtyEvent::Error(reason));
+                    let _ = ev.send(PtyEvent::Error(reason)).await;
                     break;
                 }
             },
             _ = ping.tick() => {
                 if last_rx.elapsed() >= PONG_TIMEOUT {
-                    flush_decoder(&mut decoder, &ev);
-                    let _ = ev.send(PtyEvent::Error("连接心跳超时".into()));
+                    flush_decoder(&mut decoder, &mut backlog, &ev).await;
+                    let _ = ev.send(PtyEvent::Error("连接心跳超时".into())).await;
                     break;
                 }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    flush_decoder(&mut decoder, &ev);
+                    flush_decoder(&mut decoder, &mut backlog, &ev).await;
                     break;
                 }
             }
         }
     }
-    let _ = ev.send(PtyEvent::Closed);
+    let _ = ev.send(PtyEvent::Closed).await;
 }
 
-fn flush_decoder(decoder: &mut IncrementalUtf8, ev: &mpsc::UnboundedSender<PtyEvent>) {
+/// 尝试发送输出；队列暂满时合并进限额 `backlog`，超过上限则返回 `false` 通知上层断开。
+fn push_output(text: &str, backlog: &mut String, ev: &mpsc::Sender<PtyEvent>) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    if !flush_backlog(backlog, ev) {
+        return false;
+    }
+    if backlog.is_empty() {
+        match ev.try_send(PtyEvent::Output(text.to_owned())) {
+            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => return true,
+            Err(mpsc::error::TrySendError::Full(_)) => {}
+        }
+    }
+    if backlog.len().saturating_add(text.len()) > MAX_BACKLOG_BYTES {
+        return false;
+    }
+    backlog.push_str(text);
+    true
+}
+
+fn flush_backlog(backlog: &mut String, ev: &mpsc::Sender<PtyEvent>) -> bool {
+    if backlog.is_empty() {
+        return true;
+    }
+    let pending = std::mem::take(backlog);
+    match ev.try_send(PtyEvent::Output(pending)) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => true,
+        Err(mpsc::error::TrySendError::Full(PtyEvent::Output(pending))) => {
+            *backlog = pending;
+            backlog.len() <= MAX_BACKLOG_BYTES
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => true,
+    }
+}
+
+async fn flush_decoder(
+    decoder: &mut IncrementalUtf8,
+    backlog: &mut String,
+    ev: &mpsc::Sender<PtyEvent>,
+) {
     let tail = decoder.flush();
     if !tail.is_empty() {
-        let _ = ev.send(PtyEvent::Output(tail));
+        backlog.push_str(&tail);
+    }
+    if !backlog.is_empty() && backlog.len() <= MAX_BACKLOG_BYTES {
+        let pending = std::mem::take(backlog);
+        let _ = ev.send(PtyEvent::Output(pending)).await;
     }
 }
 

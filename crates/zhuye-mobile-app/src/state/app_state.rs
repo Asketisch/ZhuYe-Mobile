@@ -35,33 +35,44 @@ pub struct AppState {
     /// 各设备最近一次 `/status` 或 bootstrap 的结果：决定只读与否、是否启用移动端端点。
     pub status: HashMap<String, StatusInfo>,
     pub toasts: Vec<Toast>,
+    /// 启动期间发现的非致命问题（数据目录不可用、密钥库迁移或解密失败等），由导航壳弹出提示。
+    pub startup_warnings: Vec<String>,
     next_toast_id: u64,
 }
 
 impl AppState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let _ = cx;
-        let dir = crate::platform::data_dir();
         let runtime = RuntimeHandle::new().unwrap_or_else(|e| panic!("启动网络线程失败：{e}"));
-        let (store, mut peers) = match PeerStore::new(&dir) {
-            Ok(store) => {
-                let peers = match store.load() {
-                    Ok(peers) => peers,
-                    Err(e) => {
-                        log::warn!("设备清单读取失败，已另存损坏文件并从空列表启动：{e}");
-                        quarantine(&store);
-                        Vec::new()
-                    }
-                };
-                (Some(store), peers)
-            }
+        let mut startup_warnings = Vec::new();
+        let (store, mut peers) = match crate::platform::data_dir() {
+            Ok(dir) => match PeerStore::new(&dir) {
+                Ok(store) => {
+                    let peers = match store.load() {
+                        Ok(peers) => peers,
+                        Err(e) => {
+                            log::warn!("设备清单读取失败，已另存损坏文件并从空列表启动：{e}");
+                            quarantine(&store);
+                            startup_warnings.push("设备清单已损坏，已备份并从空列表启动".into());
+                            Vec::new()
+                        }
+                    };
+                    (Some(store), peers)
+                }
+                Err(e) => {
+                    log::error!("打开数据目录失败，设备清单无法持久化：{e}");
+                    startup_warnings.push(format!("无法打开数据目录，设备变更无法保存：{e}"));
+                    (None, Vec::new())
+                }
+            },
             Err(e) => {
-                log::error!("打开数据目录失败，设备清单无法持久化：{e}");
+                log::error!("获取数据目录失败，设备清单无法持久化：{e}");
+                startup_warnings.push(format!("{e}，设备变更无法持久化"));
                 (None, Vec::new())
             }
         };
         if let Some(store) = store.as_ref() {
-            hydrate_and_migrate_tokens(store, &mut peers);
+            hydrate_and_migrate_tokens(store, &mut peers, &mut startup_warnings);
         }
         Self {
             runtime,
@@ -69,8 +80,13 @@ impl AppState {
             peers,
             status: HashMap::new(),
             toasts: Vec::new(),
+            startup_warnings,
             next_toast_id: 1,
         }
+    }
+
+    pub fn take_startup_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.startup_warnings)
     }
 
     pub fn peer(&self, peer_id: &str) -> Option<PeerConfig> {
@@ -93,7 +109,8 @@ impl AppState {
         let Some(store) = &self.store else {
             return Err(MobileError::Storage("数据目录不可用，无法保存设备".into()));
         };
-        let disk_peer = persist_token_for_disk(&peer);
+        // 移动端密钥库写入失败时拒绝回退明文写入 peers.json（M3）。
+        let disk_peer = persist_token_for_disk(&peer)?;
         store.upsert(&disk_peer)?;
         // 磁盘副本在移动端已剥离明文口令，因此内存列表保留完整 `peer`，避免覆盖掉其它设备的内存口令。
         match self.peers.iter_mut().find(|p| p.id == peer.id) {
@@ -122,7 +139,7 @@ impl AppState {
         Ok(())
     }
 
-    /// 记录某设备的 `/status` 结果（添加设备测试连接、打开设备详情时刷新）。
+    /// 记录某设备的 `/status` 结果（添加设备测试连接、打开设备详情或直达页面时刷新）。
     pub fn note_status(&mut self, peer_id: &str, status: StatusInfo, cx: &mut Context<Self>) {
         self.status.insert(peer_id.to_owned(), status);
         cx.notify();
@@ -132,18 +149,23 @@ impl AppState {
         self.status.get(peer_id)
     }
 
-    /// 桌面端是否允许远程写入。尚未拿到状态时按允许处理，由具体请求的失败来纠正。
+    /// 是否已获取过桌面端 `/status`（区分「检测中」与「确认只读 / 关闭」）。
+    pub fn status_known(&self, peer_id: &str) -> bool {
+        self.status.contains_key(peer_id)
+    }
+
+    /// 桌面端是否允许远程写入。未知状态按只读处理（M2 fail-closed），由各页自动补拉 `/status`。
     pub fn can_write(&self, peer_id: &str) -> bool {
         self.status
             .get(peer_id)
-            .is_none_or(|s| s.allow_remote_write)
+            .is_some_and(|s| s.allow_remote_write)
     }
 
-    /// 桌面端是否开启了移动端 Web 控制端点（`/mobile/api/*`）。
+    /// 桌面端是否开启了移动端 Web 控制端点（`/mobile/api/*`）。未知状态先按 false，待 `/status` 返回后启用。
     pub fn mobile_web_enabled(&self, peer_id: &str) -> bool {
         self.status
             .get(peer_id)
-            .is_none_or(|s| s.mobile_web_enabled)
+            .is_some_and(|s| s.mobile_web_enabled)
     }
 
     pub fn toast(&mut self, level: ToastLevel, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -199,11 +221,11 @@ fn strip_token(peer: &PeerConfig) -> PeerConfig {
 }
 
 /// 移动端把口令存入系统密钥库，仅把剥离口令的元信息写入 `peers.json`；
-/// 若密钥库写入失败则回退保留在 `0o600` 的 `peers.json` 中，避免保存后丢鉴权。
-fn persist_token_for_disk(peer: &PeerConfig) -> PeerConfig {
+/// 密钥库写入失败时直接返回错误，禁止静默降级为明文落盘（M3）。
+fn persist_token_for_disk(peer: &PeerConfig) -> Result<PeerConfig, MobileError> {
     use crate::platform::token_store;
     if !token_store::is_secure_backed() {
-        return peer.clone();
+        return Ok(peer.clone());
     }
     let token = peer
         .auth_token
@@ -211,24 +233,27 @@ fn persist_token_for_disk(peer: &PeerConfig) -> PeerConfig {
         .map(str::trim)
         .filter(|t| !t.is_empty());
     match token {
-        Some(tok) => match token_store::save_token(&peer.id, tok) {
-            Ok(()) => strip_token(peer),
-            Err(e) => {
-                log::warn!("写入系统密钥库失败，回退保存到 peers.json：{e}");
-                peer.clone()
-            }
-        },
+        Some(tok) => {
+            token_store::save_token(&peer.id, tok).map_err(|e| {
+                MobileError::Storage(format!("无法将口令安全保存到系统密钥库：{e}"))
+            })?;
+            Ok(strip_token(peer))
+        }
         None => {
             if let Err(e) = token_store::delete_token(&peer.id) {
                 log::warn!("清除系统密钥库旧口令失败（{}）：{e}", peer.id);
             }
-            strip_token(peer)
+            Ok(strip_token(peer))
         }
     }
 }
 
 /// 启动时从系统密钥库回填口令；若旧版 `peers.json` 仍存有明文口令，自动迁移并擦除明文。
-fn hydrate_and_migrate_tokens(store: &PeerStore, peers: &mut [PeerConfig]) {
+fn hydrate_and_migrate_tokens(
+    store: &PeerStore,
+    peers: &mut [PeerConfig],
+    warnings: &mut Vec<String>,
+) {
     use crate::platform::token_store;
     if !token_store::is_secure_backed() {
         return;
@@ -249,7 +274,11 @@ fn hydrate_and_migrate_tokens(store: &PeerStore, peers: &mut [PeerConfig]) {
                     disk_peers.push(strip_token(peer));
                 }
                 Err(e) => {
-                    log::warn!("迁移设备口令到系统密钥库失败，暂保留在 peers.json：{e}");
+                    log::warn!("迁移设备口令到系统密钥库失败（{}）：{e}", peer.id);
+                    warnings.push(format!(
+                        "设备「{}」口令迁移至系统密钥库失败，本次仍可连接但请在下次保存时重试：{e}",
+                        peer.label
+                    ));
                     disk_peers.push(peer.clone());
                 }
             }
@@ -257,7 +286,13 @@ fn hydrate_and_migrate_tokens(store: &PeerStore, peers: &mut [PeerConfig]) {
             match token_store::load_token(&peer.id) {
                 Ok(Some(tok)) => peer.auth_token = Some(tok),
                 Ok(None) => {}
-                Err(e) => log::warn!("读取系统密钥库口令失败（{}）：{e}", peer.id),
+                Err(e) => {
+                    log::warn!("读取系统密钥库口令失败（{}）：{e}", peer.id);
+                    warnings.push(format!(
+                        "无法解密设备「{}」的已存口令，请重新扫码或补填：{e}",
+                        peer.label
+                    ));
+                }
             }
             disk_peers.push(strip_token(peer));
         }

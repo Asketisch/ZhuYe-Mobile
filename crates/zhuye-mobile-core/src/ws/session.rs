@@ -32,6 +32,10 @@ const BACKOFF_BASE_MS: u64 = 800;
 const BACKOFF_MAX_MS: u64 = 10_000;
 /// 桌面端打开阶段失败的错误码（上游 `ws_bridge.rs`）。
 const OPEN_FAILED_CODE: &str = "tailscale_ws_open_failed";
+/// 会话上行命令与断线排队上限。
+const CMD_CHANNEL_CAP: usize = 128;
+/// 会话下行事件队列上限；界面未及时消费时主动断开重连并借快照对齐。
+const EVENT_CHANNEL_CAP: usize = 512;
 
 /// 会话流的目标会话。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,28 +95,34 @@ pub enum StreamEvent {
 
 /// 一条运行中的会话流。
 pub struct SessionStream {
-    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
-    events: mpsc::UnboundedReceiver<StreamEvent>,
+    cmd_tx: mpsc::Sender<SessionCommand>,
+    events: mpsc::Receiver<StreamEvent>,
 }
 
 /// 会话流的提交端；可克隆，与事件接收端分开持有（界面层的收发任务与交互各自持有一端）。
 #[derive(Debug, Clone)]
 pub struct SessionSubmitter {
-    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    cmd_tx: mpsc::Sender<SessionCommand>,
 }
 
 impl SessionSubmitter {
-    /// 发送一条提交；连接未建立时会排队到建立后发出，流已结束时返回错误。
+    /// 发送一条提交；连接未建立时会排队到建立后发出，队列满或流已结束时返回错误。
     pub fn submit(&self, sub: Submission) -> Result<(), MobileError> {
-        self.cmd_tx
-            .send(SessionCommand::Submit(sub))
-            .map_err(|_| MobileError::Stream("会话流已结束".into()))
+        match self.cmd_tx.try_send(SessionCommand::Submit(sub)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(MobileError::Stream("提交队列已满，请稍后重试".into()))
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(MobileError::Stream("会话流已结束".into()))
+            }
+        }
     }
 }
 
 /// 会话流的事件接收端。
 pub struct SessionEvents {
-    events: mpsc::UnboundedReceiver<StreamEvent>,
+    events: mpsc::Receiver<StreamEvent>,
 }
 
 impl SessionEvents {
@@ -134,8 +144,8 @@ impl SessionStream {
         client: Arc<PeerClient>,
         target: SessionTarget,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel(CMD_CHANNEL_CAP);
+        let (ev_tx, ev_rx) = mpsc::channel(EVENT_CHANNEL_CAP);
         runtime.spawn_detached("session-stream", run_loop(client, target, cmd_rx, ev_tx));
         Self {
             cmd_tx,
@@ -143,7 +153,7 @@ impl SessionStream {
         }
     }
 
-    /// 发送一条提交；连接未建立时会排队到建立后发出，流已结束时返回错误。
+    /// 发送一条提交；连接未建立时会排队到建立后发出，队列满或流已结束时返回错误。
     pub fn submit(&self, sub: Submission) -> Result<(), MobileError> {
         self.submitter().submit(sub)
     }
@@ -189,8 +199,8 @@ enum Outcome {
 async fn run_loop(
     client: Arc<PeerClient>,
     mut target: SessionTarget,
-    mut cmds: mpsc::UnboundedReceiver<SessionCommand>,
-    ev: mpsc::UnboundedSender<StreamEvent>,
+    mut cmds: mpsc::Receiver<SessionCommand>,
+    ev: mpsc::Sender<StreamEvent>,
 ) {
     let mut retry: u32 = 0;
     let mut pending: VecDeque<SessionCommand> = VecDeque::new();
@@ -201,7 +211,7 @@ async fn run_loop(
             Outcome::Shutdown => break,
             Outcome::Failed { code, message } => {
                 log::warn!("会话流被桌面端拒绝（{code}）：{message}");
-                let _ = ev.send(StreamEvent::Failed { code, message });
+                let _ = ev.try_send(StreamEvent::Failed { code, message });
                 break;
             }
             Outcome::Closed { reason, healthy } => {
@@ -215,7 +225,10 @@ async fn run_loop(
                 );
                 retry = retry.saturating_add(1);
                 log::info!("会话流断开（{reason}），{} ms 后重连", delay.as_millis());
-                if ev.send(StreamEvent::Closed { reason }).is_err() {
+                if matches!(
+                    ev.try_send(StreamEvent::Closed { reason }),
+                    Err(mpsc::error::TrySendError::Closed(_))
+                ) {
                     break;
                 }
                 // 退避期不丢弃用户提交，也不提前中断退避；先入队等重连成功后补发。
@@ -224,7 +237,12 @@ async fn run_loop(
                     tokio::select! {
                         _ = tokio::time::sleep_until(deadline) => break,
                         cmd = cmds.recv() => match cmd {
-                            Some(cmd) => pending.push_back(cmd),
+                            Some(cmd) if pending.len() < CMD_CHANNEL_CAP => {
+                                pending.push_back(cmd);
+                            }
+                            Some(_) => {
+                                log::warn!("会话退避排队已满，丢弃超出上限的提交");
+                            }
                             None => return,
                         }
                     }
@@ -259,9 +277,9 @@ async fn send_submission(
 async fn connect_once(
     url: &str,
     target: &mut SessionTarget,
-    cmds: &mut mpsc::UnboundedReceiver<SessionCommand>,
+    cmds: &mut mpsc::Receiver<SessionCommand>,
     pending: &mut VecDeque<SessionCommand>,
-    ev: &mpsc::UnboundedSender<StreamEvent>,
+    ev: &mpsc::Sender<StreamEvent>,
 ) -> Outcome {
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
@@ -290,8 +308,15 @@ async fn connect_once(
         }
         Ok(Ok(pair)) => pair,
     };
-    if ev.send(StreamEvent::Opened).is_err() {
-        return Outcome::Shutdown;
+    match ev.try_send(StreamEvent::Opened) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Closed(_)) => return Outcome::Shutdown,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            return Outcome::Closed {
+                reason: "事件积压过多，正在重连对齐".into(),
+                healthy: false,
+            };
+        }
     }
 
     let opened_at = Instant::now();
@@ -323,7 +348,9 @@ async fn connect_once(
             cmd = cmds.recv() => match cmd {
                 Some(SessionCommand::Submit(sub)) => {
                     if send_submission(&mut sink, &sub).await.is_err() {
-                        pending.push_front(SessionCommand::Submit(sub));
+                        if pending.len() < CMD_CHANNEL_CAP {
+                            pending.push_front(SessionCommand::Submit(sub));
+                        }
                         return Outcome::Closed {
                             reason: "发送提交失败".into(),
                             healthy: is_healthy(received_valid_frame),
@@ -355,13 +382,13 @@ async fn connect_once(
                                     if let EventMsg::SessionConfigured(cfg) = msg.as_ref() {
                                         bind_session_id(target, &cfg.session_id.to_string());
                                     }
-                                    ev.send(StreamEvent::Event(Event {
+                                    ev.try_send(StreamEvent::Event(Event {
                                         id: we.id,
                                         msg: *msg,
                                         seq: we.seq,
                                     }))
                                 }
-                                WireEventMsg::Unknown(u) => ev.send(StreamEvent::Unknown {
+                                WireEventMsg::Unknown(u) => ev.try_send(StreamEvent::Unknown {
                                     raw_type: u.raw_type,
                                     payload: u.payload,
                                 }),
@@ -372,8 +399,15 @@ async fn connect_once(
                             Ok(())
                         }
                     };
-                    if delivered.is_err() {
-                        return Outcome::Shutdown;
+                    match delivered {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => return Outcome::Shutdown,
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            return Outcome::Closed {
+                                reason: "事件积压过多，正在重连对齐".into(),
+                                healthy: false,
+                            };
+                        }
                     }
                 }
                 Some(Ok(Message::Close(_))) => {

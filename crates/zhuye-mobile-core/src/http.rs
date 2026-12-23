@@ -13,6 +13,10 @@ use serde_json::Value;
 use zhuye_protocol::SessionInfo;
 
 use crate::error::MobileError;
+use crate::http_limit::{
+    MAX_DIFF_BYTES, MAX_ERROR_BYTES, MAX_FILE_BYTES, MAX_META_BYTES, MAX_SEARCH_BYTES,
+    MAX_SNAPSHOT_BYTES, read_error_text, read_text_limited,
+};
 use crate::pairing::{PeerConfig, to_ws_base_url};
 use crate::protocol::{
     BootstrapInfo, DirListing, FileContent, FileSearchResult, GitLogEntry, GitStatus,
@@ -128,18 +132,26 @@ impl PeerClient {
         format!("{}{path}", self.base_url)
     }
 
-    async fn send_text(&self, req: reqwest::RequestBuilder) -> Result<String, MobileError> {
+    async fn send_text(
+        &self,
+        req: reqwest::RequestBuilder,
+        max_bytes: usize,
+    ) -> Result<String, MobileError> {
         let resp = self.auth(req).send().await?;
         let status = resp.status().as_u16();
-        let text = resp.text().await?;
         if !(200..300).contains(&status) {
+            let text = read_error_text(resp, MAX_ERROR_BYTES).await;
             return Err(MobileError::from_http(status, &text));
         }
-        Ok(text)
+        read_text_limited(resp, max_bytes).await
     }
 
-    async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value, MobileError> {
-        let text = self.send_text(req).await?;
+    async fn send(
+        &self,
+        req: reqwest::RequestBuilder,
+        max_bytes: usize,
+    ) -> Result<Value, MobileError> {
+        let text = self.send_text(req, max_bytes).await?;
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
@@ -149,17 +161,24 @@ impl PeerClient {
     async fn send_as<T: DeserializeOwned>(
         &self,
         req: reqwest::RequestBuilder,
+        max_bytes: usize,
     ) -> Result<T, MobileError> {
-        let text = self.send_text(req).await?;
+        let text = self.send_text(req, max_bytes).await?;
         serde_json::from_str(&text).map_err(MobileError::from)
     }
 
-    async fn post<B: Serialize>(&self, path: &str, body: &B) -> Result<Value, MobileError> {
+    async fn post<B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+        max_bytes: usize,
+    ) -> Result<Value, MobileError> {
         self.send(
             self.http
                 .post(self.url(path))
                 .timeout(OPS_TIMEOUT)
                 .json(body),
+            max_bytes,
         )
         .await
     }
@@ -168,24 +187,33 @@ impl PeerClient {
         &self,
         path: &str,
         body: &B,
+        max_bytes: usize,
     ) -> Result<T, MobileError> {
         self.send_as(
             self.http
                 .post(self.url(path))
                 .timeout(OPS_TIMEOUT)
                 .json(body),
+            max_bytes,
         )
         .await
     }
 
-    async fn get_as<T: DeserializeOwned>(&self, path: &str) -> Result<T, MobileError> {
-        self.send_as(self.http.get(self.url(path)).timeout(FAST_TIMEOUT))
-            .await
+    async fn get_as<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<T, MobileError> {
+        self.send_as(
+            self.http.get(self.url(path)).timeout(FAST_TIMEOUT),
+            max_bytes,
+        )
+        .await
     }
 
     /// `GET /status`：握手。
     pub async fn status(&self) -> Result<StatusInfo, MobileError> {
-        self.get_as("/status").await
+        self.get_as("/status", MAX_META_BYTES).await
     }
 
     /// 握手 + 身份（`/mobile/api/bootstrap` 返回 404 时降级为 `None`），并记录 `/status` 往返耗时。
@@ -211,17 +239,18 @@ impl PeerClient {
 
     /// `GET /mobile/api/bootstrap`。
     pub async fn bootstrap(&self) -> Result<BootstrapInfo, MobileError> {
-        self.get_as("/mobile/api/bootstrap").await
+        self.get_as("/mobile/api/bootstrap", MAX_META_BYTES).await
     }
 
     /// `GET /mobile/api/live-sessions`。
     pub async fn live_sessions(&self) -> Result<Vec<LiveSessionSummary>, MobileError> {
-        self.get_as("/mobile/api/live-sessions").await
+        self.get_as("/mobile/api/live-sessions", MAX_META_BYTES)
+            .await
     }
 
     /// `GET /v1/workspaces`。
     pub async fn workspaces(&self) -> Result<Vec<SharedWorkspaceEntry>, MobileError> {
-        self.get_as("/v1/workspaces").await
+        self.get_as("/v1/workspaces", MAX_META_BYTES).await
     }
 
     /// `GET /v1/sessions?workspace=&limit=&offset=`。
@@ -241,7 +270,7 @@ impl PeerClient {
         if let Some(o) = offset {
             append_param(&mut path, "offset", &o.to_string());
         }
-        self.get_as(&path).await
+        self.get_as(&path, MAX_SEARCH_BYTES).await
     }
 
     /// `GET /mobile/api/sessions/{sid}/snapshot?workspace=`。
@@ -254,7 +283,7 @@ impl PeerClient {
         if let Some(ws) = workspace.map(str::trim).filter(|w| !w.is_empty()) {
             append_param(&mut path, "workspace", ws);
         }
-        self.get_as(&path).await
+        self.get_as(&path, MAX_SNAPSHOT_BYTES).await
     }
 
     /// `POST /v1/fs/list {workspace, path, max_depth}`。
@@ -267,6 +296,7 @@ impl PeerClient {
         self.post_as(
             "/v1/fs/list",
             &serde_json::json!({ "workspace": workspace, "path": path, "max_depth": max_depth }),
+            MAX_SEARCH_BYTES,
         )
         .await
     }
@@ -276,6 +306,7 @@ impl PeerClient {
         self.post_as(
             "/v1/fs/read",
             &serde_json::json!({ "workspace": workspace, "path": path }),
+            MAX_FILE_BYTES,
         )
         .await
     }
@@ -291,6 +322,7 @@ impl PeerClient {
             .post(
                 "/v1/fs/write",
                 &serde_json::json!({ "workspace": workspace, "path": path, "content": content }),
+                MAX_META_BYTES,
             )
             .await?;
         Ok(text_from(&v))
@@ -306,6 +338,7 @@ impl PeerClient {
         self.post_as(
             "/v1/search",
             &serde_json::json!({ "workspace": workspace, "query": query, "max_results": max_results }),
+            MAX_SEARCH_BYTES,
         )
         .await
     }
@@ -315,6 +348,7 @@ impl PeerClient {
         self.post_as(
             "/v1/git/status",
             &serde_json::json!({ "workspace": workspace }),
+            MAX_META_BYTES,
         )
         .await
     }
@@ -325,6 +359,7 @@ impl PeerClient {
             .post(
                 "/v1/git/working-diff",
                 &serde_json::json!({ "workspace": workspace }),
+                MAX_DIFF_BYTES,
             )
             .await?;
         Ok(text_from(&v))
@@ -339,6 +374,7 @@ impl PeerClient {
         self.post_as(
             "/v1/git/log",
             &serde_json::json!({ "workspace": workspace, "limit": limit }),
+            MAX_META_BYTES,
         )
         .await
     }
@@ -352,6 +388,7 @@ impl PeerClient {
         self.post(
             route,
             &serde_json::json!({ "workspace": workspace, "paths": paths }),
+            MAX_META_BYTES,
         )
         .await
     }
@@ -376,6 +413,7 @@ impl PeerClient {
             .post(
                 "/v1/git/commit",
                 &serde_json::json!({ "workspace": workspace, "message": message }),
+                MAX_META_BYTES,
             )
             .await?;
         Ok(text_from(&v))

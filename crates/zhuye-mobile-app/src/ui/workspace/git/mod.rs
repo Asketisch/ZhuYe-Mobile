@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use zhuye_mobile_core::{
     MobileError, PeerClient,
-    protocol::{GitLogEntry, GitStatus},
+    protocol::{GitLogEntry, GitStatus, StatusInfo},
 };
 
 use crate::platform;
@@ -36,6 +36,7 @@ const LOG_LIMIT: usize = 30;
 
 /// 一次刷新拿到的全部数据。
 struct Loaded {
+    peer_status: Option<StatusInfo>,
     status: GitStatus,
     /// 整棵工作树的 diff，已按文件切分；桌面端不支持该接口时为空。
     diffs: Vec<FileDiff>,
@@ -43,7 +44,22 @@ struct Loaded {
     warnings: Vec<String>,
 }
 
-async fn load(client: Arc<PeerClient>, workspace: String) -> Result<Loaded, MobileError> {
+async fn load(
+    client: Arc<PeerClient>,
+    workspace: String,
+    need_status: bool,
+) -> Result<Loaded, MobileError> {
+    let peer_status = if need_status {
+        match client.status().await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::warn!("读取桌面端状态失败：{e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let (status, diff, log) = futures::future::join3(
         client.git_status(&workspace),
         client.git_working_diff(&workspace),
@@ -69,6 +85,7 @@ async fn load(client: Arc<PeerClient>, workspace: String) -> Result<Loaded, Mobi
         }
     };
     Ok(Loaded {
+        peer_status,
         status,
         diffs,
         log,
@@ -154,18 +171,24 @@ impl GitView {
         self.loading = true;
         self.error = None;
         let workspace = self.workspace.clone();
+        let need_status = !self.app.read(cx).status_known(&self.peer_id);
+        let peer_id = self.peer_id.clone();
         let runtime = self.app.read(cx).runtime.clone();
         spawn_io(
             cx,
             &runtime,
-            load(client, workspace),
+            load(client, workspace, need_status),
             move |this, result, cx| {
                 if this.request_id != req_id {
                     return;
                 }
                 this.loading = false;
                 match result {
-                    Ok(loaded) => {
+                    Ok(mut loaded) => {
+                        if let Some(peer_status) = loaded.peer_status.take() {
+                            this.app
+                                .update(cx, |app, cx| app.note_status(&peer_id, peer_status, cx));
+                        }
                         if !loaded.warnings.is_empty() {
                             let msg = loaded.warnings.join("；");
                             this.app
@@ -367,12 +390,18 @@ impl Render for GitView {
                     ),
             );
         } else {
+            let status_known = self.app.read(cx).status_known(&self.peer_id);
+            let notice = if status_known {
+                "只读：桌面端未允许远程写入"
+            } else {
+                "正在检查桌面端权限…"
+            };
             body = body.child(
                 div()
                     .px(px(2.0))
                     .text_xs()
-                    .text_color(p.warn)
-                    .child("只读：桌面端未允许远程写入"),
+                    .text_color(if status_known { p.warn } else { p.fg_4 })
+                    .child(notice),
             );
         }
 

@@ -5,8 +5,8 @@
 #   不创建 GitHub Release。
 # - 推送 tag（v*）：跑通相同门禁并校验 tag 与三处版本号一致后，自动创建 GitHub Release 并上传产物。
 #
-# 发布平台只有 iOS 与 Android。Android 配齐 ANDROID_KEYSTORE_* Secrets 时走正式签名，
-# 未配置时回退 debug keystore 签名以产出可安装的测试包；iOS 产物为模拟器 Release .app（非签名 IPA）。
+# 发布平台只有 iOS 与 Android。推送 v* tag 发版必须配齐 ANDROID_KEYSTORE_* Secrets 走正式签名；
+# 手动预检（workflow_dispatch）在未配置时回退 debug keystore 签名。iOS 产物为模拟器 Release .app（非签名 IPA）。
 
 name: release
 
@@ -183,8 +183,12 @@ jobs:
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "已启用 Android 正式签名。"
           else
+            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "FAIL: 正式 tag 发版（${GITHUB_REF_NAME}）必须配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，禁止发布 debug 签名 APK。" >&2
+              exit 1
+            fi
             echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，回退使用 debug keystore 签名（每次运行签名可能不同，覆盖升级需先卸载旧包）。"
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，预检回退使用 debug keystore 签名（每次运行签名可能不同，覆盖升级需先卸载旧包）。"
           fi
 
       - name: Build Android release APK

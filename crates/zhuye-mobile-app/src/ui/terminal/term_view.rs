@@ -173,6 +173,9 @@ impl TerminalView {
         // 退出、出错或已断开后流任务都会收尾，这里只在尚未结束时补一句说明。
         let already_ended = matches!(self.link, Link::Closed(_));
         match ev {
+            PtyEvent::Opened => {
+                self.link = Link::Open;
+            }
             PtyEvent::Output(text) => {
                 self.link = Link::Open;
                 self.vt.borrow_mut().feed(&text);
