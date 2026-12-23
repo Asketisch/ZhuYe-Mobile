@@ -2,10 +2,9 @@
 //!
 //! 作答格式与 PWA 的 `renderPendingDock` 一致：每题一条 [`Answer`]，没作答或跳过的题留空。
 
-use gpui::{AnyElement, App, Context, Window, div, prelude::*};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Icon, IconName, Sizable, StyledExt,
     input::{Input, InputState},
 };
 use zhuye_mobile_core::{
@@ -16,6 +15,7 @@ use zhuye_protocol::{Answer, Question};
 
 use super::super::chat_view::Selection;
 use super::{BtnStyle, ChatView, ensure_input, on_plain_input_event};
+use crate::theme::{self, CONTROL_MIN_H};
 use crate::ui::keyed;
 
 /// 「自定义补充」输入框的占位文案。
@@ -70,13 +70,12 @@ impl ChatView {
         request_id: &str,
         questions: &[Question],
         can_act: bool,
-        theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let body = questions
             .iter()
             .enumerate()
-            .map(|(qi, question)| self.question_block(request_id, qi, question, can_act, theme, cx))
+            .map(|(qi, question)| self.question_block(request_id, qi, question, can_act, cx))
             .collect();
         let mut actions = Vec::new();
         if can_act {
@@ -100,16 +99,16 @@ impl ChatView {
         (body, actions)
     }
 
-    /// 一道选择题：选项即按钮，单选互斥、多选可叠加；下方是自定义补充。
+    /// 一道选择题：单选圆点 / 多选方框原生触控行；下方是自定义补充。
     fn question_block(
         &self,
         request_id: &str,
         qi: usize,
         question: &Question,
         interactive: bool,
-        theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = theme::palette();
         let selection = self
             .selections
             .get(request_id)
@@ -119,48 +118,106 @@ impl ChatView {
         let heading = if question.header.is_empty() {
             question.question.clone()
         } else {
-            format!("[{}] {}", question.header, question.question)
+            format!("{} · {}", question.header, question.question)
         };
         let multi = question.multi_select;
         let rid = request_id.to_owned();
         let mut block = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_sm().child(heading))
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(p.fg)
+                            .child(heading),
+                    )
+                    .when(multi, |d| {
+                        d.child(div().flex_none().text_xs().text_color(p.fg_4).child("多选"))
+                    }),
+            )
             .children(question.options.iter().enumerate().map(|(oi, option)| {
                 let chosen = selection.chosen.contains(&oi);
-                let label = if option.description.is_empty() {
-                    option.label.clone()
-                } else {
-                    format!("{} — {}", option.label, option.description)
-                };
                 let rid = rid.clone();
-                div().w_full().child(
-                    Button::new(keyed("q-opt", format!("{rid}:{qi}:{oi}")))
-                        .when(chosen, |b| b.primary())
-                        .when(!chosen, |b| b.outline())
-                        .small()
-                        .w_full()
-                        .label(label)
-                        .disabled(!interactive)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_option(&rid, qi, oi, multi, cx)
-                        })),
-                )
-            }))
-            .when(multi, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("可多选"),
-                )
-            });
+                let indicator = div()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!multi, |d| d.rounded_full())
+                    .when(multi, |d| d.rounded(px(5.0)))
+                    .border_1()
+                    .border_color(if chosen { p.accent } else { p.line_strong })
+                    .when(chosen && multi, |d| d.bg(p.accent).text_color(p.on_accent))
+                    .when(chosen && multi, |d| {
+                        d.child(Icon::new(IconName::Check).xsmall())
+                    })
+                    .when(chosen && !multi, |d| {
+                        d.child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(p.accent))
+                    });
+                div()
+                    .id(keyed("q-opt", format!("{rid}:{qi}:{oi}")))
+                    .w_full()
+                    .min_h(px(CONTROL_MIN_H))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(if chosen { p.accent } else { p.line_subtle })
+                    .bg(if chosen { p.accent_bg } else { p.surface_2 })
+                    .when(!interactive, |d| d.opacity(0.6))
+                    .when(interactive, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| {
+                                s.bg(if chosen { p.accent_bg } else { p.surface_3 })
+                                    .border_color(if chosen { p.accent } else { p.line })
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_option(&rid, qi, oi, multi, cx)
+                            }))
+                    })
+                    .child(indicator)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if chosen { p.fg } else { p.fg_2 })
+                                    .child(option.label.clone()),
+                            )
+                            .when(!option.description.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.fg_4)
+                                        .child(option.description.clone()),
+                                )
+                            }),
+                    )
+            }));
         if let Some(input) = self.custom_inputs.get(&custom_key(request_id, qi)) {
             block = block.child(
                 div()
-                    .pt_1()
+                    .pt(px(2.0))
                     .child(Input::new(input).small().disabled(!interactive)),
             );
         }

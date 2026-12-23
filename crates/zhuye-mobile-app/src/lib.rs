@@ -13,6 +13,7 @@
 pub mod app;
 pub mod platform;
 pub mod state;
+pub mod theme;
 pub mod ui;
 
 /// 当前应用版本（与 Cargo 包版本一致）。

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 应用深色主题的底色：启动画面、窗口背景与首帧一致，避免闪白。 -->
-    <color name="zhuye_surface">#FF09090B</color>
+    <!-- 应用深色主题（Warm Graphite）底色：启动画面、窗口背景与首帧一致，避免闪缝。 -->
+    <color name="zhuye_surface">#FF1A1A1A</color>
     <!-- 自适应图标底色：与 ZhuYe 桌面端 logo 纯黑底一致。 -->
     <color name="zhuye_icon_background">#FF000000</color>
 </resources>

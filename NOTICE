@@ -22,5 +22,9 @@ This product includes software and assets from the following sources:
   remote-connect wire types from ZhuYe-Desktop (`crates/remote-ipc`), Apache-2.0.
   - DTO shapes under `crates/zhuye-mobile-core/src/protocol/` mirror them.
 
+* ZXing Core (`com.google.zxing:core:3.5.3`, https://github.com/zxing/zxing),
+  licensed under the Apache License, Version 2.0.
+  - Used on Android for offline QR code decoding in `QrScannerActivity.java`.
+
 Rust dependencies are listed in `Cargo.lock`; each is distributed under its own
 license (predominantly Apache-2.0 or MIT).

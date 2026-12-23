@@ -26,6 +26,12 @@ targets:
       - path: App.swift
         type: file
         buildPhase: sources
+      - path: QrScanner.swift
+        type: file
+        buildPhase: sources
+      - path: CredentialStore.swift
+        type: file
+        buildPhase: sources
       - path: Embedding.h
         type: file
         buildPhase: headers

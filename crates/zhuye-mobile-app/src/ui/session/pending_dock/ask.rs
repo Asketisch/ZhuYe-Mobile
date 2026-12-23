@@ -61,7 +61,15 @@ impl ChatView {
         can_act: bool,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, Vec<AnyElement>) {
-        let mut body = vec![div().text_sm().child(prompt.to_owned()).into_any_element()];
+        let p = crate::theme::palette();
+        let mut body = vec![
+            div()
+                .text_sm()
+                .line_height(gpui::relative(1.5))
+                .text_color(p.fg_2)
+                .child(prompt.to_owned())
+                .into_any_element(),
+        ];
         let empty = self
             .ask_inputs
             .get(request_id)

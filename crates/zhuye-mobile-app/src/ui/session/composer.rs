@@ -3,19 +3,21 @@
 //! 输入框行为：桌面回车发送、Shift+回车换行（与 PWA 一致）；手机回车换行，用发送按钮发送。
 //! 会话运行中额外提供「引导」按钮，以 `steer`（priority = now）插入本轮。
 
-use gpui::{AnyElement, Context, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IconName, Sizable, StyledExt, WindowExt as _,
+    Icon, IconName, Sizable, StyledExt, WindowExt as _,
     dialog::{DialogClose, DialogFooter},
     input::{Input, InputEvent, InputState, Textarea},
 };
 use zhuye_mobile_core::ops;
 
-use super::chat_view::{ChatView, Link, link_pill, mode_pill};
+use super::chat_view::{ChatView, Link, link_status, mode_pill};
 use crate::platform;
-use crate::ui::permission_mode_label;
+use crate::state::Nav;
+use crate::theme::{self, COMPOSER_RADIUS};
+use crate::ui::{header_bar, permission_mode_label, status_dot};
 
 impl ChatView {
     pub(super) fn on_composer_event(
@@ -78,43 +80,56 @@ impl ChatView {
         self.sync_rows(before, cx);
     }
 
-    /// 顶部状态条：会话标题、权限模式与连接状态。
+    /// 一体式单层顶栏：返回、标题、模式标签、连接状态点、刷新；异常态在下方补充细提示条。
     pub(super) fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
         let title = self.header_title();
         let reason = match &self.link {
             Link::Reconnecting(reason) | Link::Failed(reason) if !reason.is_empty() => {
-                Some(reason.clone())
+                Some((matches!(self.link, Link::Failed(_)), reason.clone()))
             }
             _ => None,
         };
         let mode = self.model.permission_mode.clone();
-        let link = self.link.clone();
+        let (dot_color, link_label) = link_status(&self.link);
         div()
             .flex_none()
-            .px_3()
-            .py_1p5()
             .flex()
             .flex_col()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(theme.border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                header_bar()
+                    .child(
+                        Button::new("chat-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .accessibility_label("返回")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Nav::Pop))),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
+                            .text_color(p.fg)
                             .truncate()
                             .child(title),
                     )
-                    .child(mode_pill(&mode, &theme))
-                    .child(link_pill(&link, &theme))
+                    .child(mode_pill(&mode))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(status_dot(dot_color, 7.0))
+                            .when_some(link_label, |d, label| {
+                                d.child(
+                                    div().text_size(px(11.0)).text_color(dot_color).child(label),
+                                )
+                            }),
+                    )
                     .child(
                         Button::new("chat-refresh")
                             .ghost()
@@ -124,20 +139,28 @@ impl ChatView {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
-            .when_some(reason, |d, reason| {
+            .when_some(reason, |d, (is_failed, reason)| {
+                let color = if is_failed { p.danger } else { p.warn };
                 d.child(
                     div()
+                        .flex_none()
+                        .px_3()
+                        .py(px(5.0))
+                        .bg(color.opacity(0.10))
+                        .border_b_1()
+                        .border_color(color.opacity(0.28))
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(color)
+                        .truncate()
                         .child(reason),
                 )
             })
             .into_any_element()
     }
 
-    /// 操作条；只读时换成提示。
+    /// 轻盈单行横滑快捷操作条；只读时换成克制的顶部细提示。
     pub(super) fn render_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
         if !self.writable {
             let reason = if self.target.readonly() {
                 "当前桌面端正在查看另一台远端主机（只读）"
@@ -146,119 +169,195 @@ impl ChatView {
             };
             return div()
                 .flex_none()
-                .px_3()
-                .py_1p5()
+                .px(px(16.0))
+                .py(px(8.0))
+                .bg(p.warn.opacity(0.08))
+                .border_t_1()
+                .border_color(p.warn.opacity(0.22))
                 .text_xs()
-                .text_color(theme.warning)
+                .text_color(p.warn)
                 .child(reason)
                 .into_any_element();
         }
         let connected = self.submitter.is_some();
         let running = self.model.running;
         let mode = permission_mode_label(&self.model.permission_mode).to_owned();
+        let chip = |id: &'static str, label: String, enabled: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(28.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .rounded_full()
+                .border_1()
+                .border_color(p.line_subtle)
+                .bg(p.surface_2)
+                .text_xs()
+                .text_color(if enabled { p.fg_2 } else { p.fg_4 })
+                .when(!enabled, |d| d.opacity(0.48))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(p.surface_3).border_color(p.line))
+                })
+                .child(label)
+        };
         div()
+            .id("chat-actions-scroll")
             .flex_none()
-            .px_2()
-            .py_1()
+            .w_full()
+            .overflow_x_scroll()
+            .px(px(12.0))
+            .pt(px(6.0))
+            .pb(px(4.0))
             .flex()
-            .flex_wrap()
+            .flex_row()
             .items_center()
-            .gap_1()
-            .children(running.then(|| {
-                Button::new("chat-interrupt")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Square)
-                    .label("中断")
-                    .disabled(!connected)
-                    .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
-            }))
+            .gap(px(6.0))
+            .when(running, |d| {
+                d.child(
+                    div()
+                        .id("chat-interrupt")
+                        .flex_none()
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(p.danger.opacity(0.4))
+                        .bg(p.danger.opacity(0.14))
+                        .text_xs()
+                        .text_color(p.danger)
+                        .when(connected, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(p.danger.opacity(0.22)))
+                                .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                        })
+                        .child(Icon::new(IconName::Square).xsmall())
+                        .child("停止"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .rounded_full()
+                        .bg(p.accent_bg)
+                        .text_xs()
+                        .text_color(p.accent)
+                        .child(Spinner::new().xsmall())
+                        .child("运行中"),
+                )
+            })
             .child(
-                Button::new("chat-compact")
-                    .ghost()
-                    .small()
-                    .label("压缩")
-                    .disabled(!connected)
-                    .on_click(cx.listener(|this, _, _, cx| this.compact(cx))),
+                chip("chat-compact", "压缩".to_owned(), connected).when(connected, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.compact(cx)))
+                }),
             )
             .child(
-                Button::new("chat-rename")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Settings)
-                    .label("重命名")
-                    .disabled(!connected)
-                    .on_click(cx.listener(|this, _, window, cx| this.rename_dialog(window, cx))),
+                chip("chat-rename", "重命名".to_owned(), connected).when(connected, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| this.rename_dialog(window, cx)))
+                }),
             )
             .child(
-                Button::new("chat-mode")
-                    .ghost()
-                    .small()
-                    .label(format!("模式：{mode}"))
-                    .disabled(!connected)
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx))),
+                chip("chat-mode", format!("模式：{mode}"), connected).when(connected, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx)))
+                }),
             )
-            .child(div().flex_1())
-            .children(running.then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(Spinner::new().xsmall())
-                    .child("运行中")
-            }))
             .into_any_element()
     }
 
-    /// 输入区；只读时不渲染。
+    /// 底部胶囊输入框与圆形暖琥珀发送按钮；只读时不渲染。
     pub(super) fn render_composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
         if !self.writable {
             return div().flex_none().h_2().into_any_element();
         }
         let connected = self.submitter.is_some();
         let empty = self.composer.read(cx).value().trim().is_empty();
+        let can_send = connected && !empty;
         let running = self.model.running;
         div()
             .flex_none()
-            .px_3()
-            .pt_1()
-            .pb_3()
-            .flex()
-            .items_end()
-            .gap_2()
+            .px(px(12.0))
+            .pt(px(2.0))
+            .pb(px(10.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .p_2()
-                    .rounded(theme.radius_2xl())
+                    .w_full()
+                    .min_h(px(48.0))
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .pl(px(14.0))
+                    .pr(px(6.0))
+                    .py(px(6.0))
+                    .rounded(px(COMPOSER_RADIUS))
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.sidebar)
-                    .child(Textarea::new(&self.composer).appearance(false)),
-            )
-            .children(running.then(|| {
-                Button::new("chat-steer")
-                    .outline()
-                    .small()
-                    .label("引导")
-                    .disabled(empty || !connected)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.send_composer(true, window, cx)),
+                    .border_color(p.line)
+                    .bg(p.surface)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .py(px(2.0))
+                            .child(Textarea::new(&self.composer).appearance(false)),
                     )
-            }))
-            .child(
-                Button::new("chat-send")
-                    .primary()
-                    .small()
-                    .icon(IconName::ArrowUp)
-                    .accessibility_label("发送")
-                    .disabled(empty || !connected)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.send_composer(false, window, cx)),
+                    .when(running, |d| {
+                        d.child(
+                            div()
+                                .id("chat-steer")
+                                .flex_none()
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(p.accent_line)
+                                .bg(p.accent_bg)
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(if can_send { p.accent } else { p.fg_4 })
+                                .when(!can_send, |d| d.opacity(0.5))
+                                .when(can_send, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(p.accent.opacity(0.24)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.send_composer(true, window, cx)
+                                        }))
+                                })
+                                .child("引导"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("chat-send")
+                            .w(px(34.0))
+                            .h(px(34.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(if can_send { p.accent } else { p.fill })
+                            .text_color(if can_send { p.on_accent } else { p.fg_4 })
+                            .when(can_send, |d| {
+                                d.cursor_pointer().hover(|s| s.bg(p.accent_hover)).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.send_composer(false, window, cx)
+                                    }),
+                                )
+                            })
+                            .child(Icon::new(IconName::ArrowUp).small()),
                     ),
             )
             .into_any_element()

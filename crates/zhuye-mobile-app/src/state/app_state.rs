@@ -43,7 +43,7 @@ impl AppState {
         let _ = cx;
         let dir = crate::platform::data_dir();
         let runtime = RuntimeHandle::new().unwrap_or_else(|e| panic!("启动网络线程失败：{e}"));
-        let (store, peers) = match PeerStore::new(&dir) {
+        let (store, mut peers) = match PeerStore::new(&dir) {
             Ok(store) => {
                 let peers = match store.load() {
                     Ok(peers) => peers,
@@ -60,6 +60,9 @@ impl AppState {
                 (None, Vec::new())
             }
         };
+        if let Some(store) = store.as_ref() {
+            hydrate_and_migrate_tokens(store, &mut peers);
+        }
         Self {
             runtime,
             store,
@@ -90,7 +93,13 @@ impl AppState {
         let Some(store) = &self.store else {
             return Err(MobileError::Storage("数据目录不可用，无法保存设备".into()));
         };
-        self.peers = store.upsert(&peer)?;
+        let disk_peer = persist_token_for_disk(&peer);
+        store.upsert(&disk_peer)?;
+        // 磁盘副本在移动端已剥离明文口令，因此内存列表保留完整 `peer`，避免覆盖掉其它设备的内存口令。
+        match self.peers.iter_mut().find(|p| p.id == peer.id) {
+            Some(slot) => *slot = peer,
+            None => self.peers.push(peer),
+        }
         cx.notify();
         Ok(())
     }
@@ -103,7 +112,11 @@ impl AppState {
         let Some(store) = &self.store else {
             return Err(MobileError::Storage("数据目录不可用，无法保存设备".into()));
         };
-        self.peers = store.remove(peer_id)?;
+        store.remove(peer_id)?;
+        if let Err(e) = crate::platform::token_store::delete_token(peer_id) {
+            log::warn!("清理设备口令失败（{peer_id}）：{e}");
+        }
+        self.peers.retain(|p| p.id != peer_id);
         self.status.remove(peer_id);
         cx.notify();
         Ok(())
@@ -176,5 +189,82 @@ fn quarantine(store: &PeerStore) {
     ));
     if let Err(e) = std::fs::rename(path, &backup) {
         log::warn!("另存损坏的设备清单失败：{e}");
+    }
+}
+
+fn strip_token(peer: &PeerConfig) -> PeerConfig {
+    let mut meta = peer.clone();
+    meta.auth_token = None;
+    meta
+}
+
+/// 移动端把口令存入系统密钥库，仅把剥离口令的元信息写入 `peers.json`；
+/// 若密钥库写入失败则回退保留在 `0o600` 的 `peers.json` 中，避免保存后丢鉴权。
+fn persist_token_for_disk(peer: &PeerConfig) -> PeerConfig {
+    use crate::platform::token_store;
+    if !token_store::is_secure_backed() {
+        return peer.clone();
+    }
+    let token = peer
+        .auth_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match token {
+        Some(tok) => match token_store::save_token(&peer.id, tok) {
+            Ok(()) => strip_token(peer),
+            Err(e) => {
+                log::warn!("写入系统密钥库失败，回退保存到 peers.json：{e}");
+                peer.clone()
+            }
+        },
+        None => {
+            if let Err(e) = token_store::delete_token(&peer.id) {
+                log::warn!("清除系统密钥库旧口令失败（{}）：{e}", peer.id);
+            }
+            strip_token(peer)
+        }
+    }
+}
+
+/// 启动时从系统密钥库回填口令；若旧版 `peers.json` 仍存有明文口令，自动迁移并擦除明文。
+fn hydrate_and_migrate_tokens(store: &PeerStore, peers: &mut [PeerConfig]) {
+    use crate::platform::token_store;
+    if !token_store::is_secure_backed() {
+        return;
+    }
+    let mut migrated = false;
+    let mut disk_peers = Vec::with_capacity(peers.len());
+    for peer in peers.iter_mut() {
+        let legacy = peer
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        if let Some(tok) = legacy {
+            match token_store::save_token(&peer.id, &tok) {
+                Ok(()) => {
+                    migrated = true;
+                    disk_peers.push(strip_token(peer));
+                }
+                Err(e) => {
+                    log::warn!("迁移设备口令到系统密钥库失败，暂保留在 peers.json：{e}");
+                    disk_peers.push(peer.clone());
+                }
+            }
+        } else {
+            match token_store::load_token(&peer.id) {
+                Ok(Some(tok)) => peer.auth_token = Some(tok),
+                Ok(None) => {}
+                Err(e) => log::warn!("读取系统密钥库口令失败（{}）：{e}", peer.id),
+            }
+            disk_peers.push(strip_token(peer));
+        }
+    }
+    if migrated {
+        if let Err(e) = store.save(&disk_peers) {
+            log::warn!("迁移口令后更新 peers.json 失败：{e}");
+        }
     }
 }

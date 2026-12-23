@@ -9,11 +9,8 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_kit::component::{
-    ActiveTheme,
-    input::{InputState, TextareaState},
-    message_scroller::{MessageScroller, MessageScrollerState},
-};
+use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use zhuye_mobile_core::{MobileError, PeerClient, ops, reducer::ChatModel, ws::SessionSubmitter};
 use zhuye_protocol::Submission;
 
@@ -255,7 +252,7 @@ impl EventEmitter<crate::state::Nav> for ChatView {}
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = crate::theme::palette();
         let this = cx.entity();
         let scroller = self.scroller.clone();
         // 行渲染回调在列表布局阶段才执行，那时视图实体未被借用，可以安全地 `update`。
@@ -264,7 +261,7 @@ impl Render for ChatView {
         })
         .flex_1()
         .min_h_0();
-        let empty_hint = self.model.items.is_empty().then(|| {
+        let content: AnyElement = if self.model.items.is_empty() {
             let text = if self.snapshot_loading {
                 "正在加载会话…"
             } else if matches!(self.target, ChatTarget::New { .. }) {
@@ -273,43 +270,43 @@ impl Render for ChatView {
                 "暂无消息"
             };
             div()
-                .flex_none()
-                .px_3()
-                .py_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        });
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::ui::empty_hint(text, cx))
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(p.bg)
             .child(self.render_header(cx))
-            .children(empty_hint)
-            .child(list)
+            .child(content)
             .children(self.render_pending(window, cx))
             .child(self.render_actions(cx))
             .child(self.render_composer(cx))
     }
 }
 
-/// 顶部的状态条右侧：连接状态标签。
-pub(super) fn link_pill(link: &Link, theme: &gpui_kit::component::Theme) -> AnyElement {
-    let (label, color) = match link {
-        Link::Connecting => ("连接中…", theme.info),
-        Link::Open => ("实时", theme.success),
-        Link::Reconnecting(_) => ("重连中…", theme.warning),
-        Link::Failed(_) => ("已断开", theme.danger),
-        Link::ReadOnly => ("只读", theme.warning),
-    };
-    pill(label, color)
+/// 顶栏连接状态圆点色与异常态短标签（正常连接仅显示绿点，减少视觉噪点）。
+pub(super) fn link_status(link: &Link) -> (gpui::Hsla, Option<&'static str>) {
+    let p = crate::theme::palette();
+    match link {
+        Link::Connecting => (p.info, Some("连接中")),
+        Link::Open => (p.ok, None),
+        Link::Reconnecting(_) => (p.warn, Some("重连中")),
+        Link::Failed(_) => (p.danger, Some("已断开")),
+        Link::ReadOnly => (p.warn, Some("只读")),
+    }
 }
 
-/// 权限模式标签。
-pub(super) fn mode_pill(mode: &str, theme: &gpui_kit::component::Theme) -> AnyElement {
-    pill(
-        format!("模式：{}", permission_mode_label(mode)),
-        theme.muted_foreground,
-    )
+/// 紧凑权限模式标签（去掉冗余「模式：」前缀）。
+pub(super) fn mode_pill(mode: &str) -> AnyElement {
+    let p = crate::theme::palette();
+    pill(permission_mode_label(mode), p.fg_3)
 }

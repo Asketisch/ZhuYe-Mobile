@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 mod sections;
+mod sessions;
 
 use gpui::{App, Context, Entity, EventEmitter, Window, prelude::*};
-use gpui_kit::component::{Disableable, Sizable, button::Button};
+use gpui_kit::component::{Sizable, button::Button};
 use zhuye_mobile_core::{
     MobileError, PeerClient,
     protocol::{BootstrapInfo, LiveSessionSummary, SharedWorkspaceEntry, StatusInfo},
@@ -90,6 +91,7 @@ pub struct PeerDetailView {
     load_seq: u64,
     history_seq: u64,
     error: Option<String>,
+    error_is_auth: bool,
     loading: bool,
 }
 
@@ -111,6 +113,7 @@ impl PeerDetailView {
             load_seq: 0,
             history_seq: 0,
             error: None,
+            error_is_auth: false,
             loading: false,
         };
         this.refresh(cx);
@@ -128,6 +131,7 @@ impl PeerDetailView {
             Ok(client) => client,
             Err(e) => {
                 self.error = Some(e.to_string());
+                self.error_is_auth = false;
                 cx.notify();
                 return;
             }
@@ -136,6 +140,7 @@ impl PeerDetailView {
         let seq = self.load_seq;
         self.loading = true;
         self.error = None;
+        self.error_is_auth = false;
         let runtime = self.app.read(cx).runtime.clone();
         let peer_id = self.peer_id.clone();
         spawn_io(cx, &runtime, load(client), move |this, result, cx| {
@@ -177,7 +182,10 @@ impl PeerDetailView {
                         this.history_has_more = false;
                     }
                 }
-                Err(e) => this.error = Some(e.to_string()),
+                Err(e) => {
+                    this.error_is_auth = e.is_auth_rejected();
+                    this.error = Some(e.to_string());
+                }
             }
             cx.notify();
         });
@@ -308,12 +316,37 @@ impl Render for PeerDetailView {
         let mut page =
             page("peer-detail-page").children(self.error.clone().map(|msg| error_box(msg, cx)));
         if self.error.is_some() {
+            let show_reauth = self.error_is_auth;
+            let prefill = self
+                .app
+                .read(cx)
+                .peer(&self.peer_id)
+                .map(|peer| peer.base_url);
             page = page.child(
-                Button::new("peer-retry")
-                    .outline()
-                    .small()
-                    .label("重试")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                gpui::div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("peer-retry")
+                            .outline()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .when(show_reauth, |row| {
+                        row.child(
+                            Button::new("peer-reauth")
+                                .small()
+                                .label("更新口令 / 重新扫码")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(Nav::Push(Route::AddPeer {
+                                        prefill: prefill.clone(),
+                                        auto_probe: false,
+                                    }));
+                                })),
+                        )
+                    }),
             );
         }
         if self.loading && self.loaded.is_none() {
@@ -323,19 +356,6 @@ impl Render for PeerDetailView {
             return page;
         };
         page.child(self.header(&loaded, cx))
-            .child(
-                Button::new("peer-refresh")
-                    .outline()
-                    .small()
-                    .disabled(self.loading)
-                    .loading(self.loading)
-                    .label(if self.loading {
-                        "刷新中…"
-                    } else {
-                        "刷新"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
             .child(section_title("工作区", cx))
             .child(self.workspace_bar(&loaded, cx))
             .child(self.tools(&loaded, cx))

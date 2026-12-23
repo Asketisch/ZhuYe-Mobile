@@ -15,6 +15,9 @@ use super::input_bar::Key;
 use super::vt::{Size, Vt};
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel};
+use crate::theme::{
+    TERM_FONT_DEFAULT_DESKTOP, TERM_FONT_DEFAULT_MOBILE, TERM_FONT_MAX, TERM_FONT_MIN,
+};
 
 /// 连接建立前的初始行列数；第一帧布局后立刻按实际区域调整。
 const INITIAL_SIZE: Size = Size { cols: 80, rows: 24 };
@@ -36,6 +39,7 @@ pub struct TerminalView {
     /// 终端流的发送端；布局阶段调整行列时也要用它通知桌面端。
     pub(super) sender: Rc<RefCell<Option<PtySender>>>,
     pub(super) link: Link,
+    pub(super) font_size: f32,
     pub(super) metrics: super::term_render::Metrics,
     pub(super) input: Entity<InputState>,
     /// 连接代际号：重连时递增，防止旧连接的 `Closed`/`Error` 误杀新会话。
@@ -64,6 +68,11 @@ impl TerminalView {
         let subscription = cx.subscribe_in(&input, window, |this, _, ev, window, cx| {
             this.on_input_event(ev, window, cx)
         });
+        let font_size = if platform::IS_MOBILE {
+            TERM_FONT_DEFAULT_MOBILE
+        } else {
+            TERM_FONT_DEFAULT_DESKTOP
+        };
         let mut this = Self {
             app,
             peer_id: peer_id.to_owned(),
@@ -71,7 +80,8 @@ impl TerminalView {
             vt: Rc::new(RefCell::new(Vt::new(INITIAL_SIZE))),
             sender: Rc::new(RefCell::new(None)),
             link: Link::Connecting,
-            metrics: super::term_render::Metrics::measure(cx),
+            font_size,
+            metrics: super::term_render::Metrics::measure(cx, font_size),
             input,
             conn_gen: 0,
             _event_task: None,
@@ -85,6 +95,37 @@ impl TerminalView {
 
     pub(super) fn is_open(&self) -> bool {
         self.link == Link::Open
+    }
+
+    pub(super) fn workspace_label(&self) -> &str {
+        self.workspace
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("终端")
+    }
+
+    /// 实时缩放终端字号并触发重新测量与 PTY resize。
+    pub(super) fn zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.font_size + delta).clamp(TERM_FONT_MIN, TERM_FONT_MAX);
+        if (next - self.font_size).abs() < 0.01 {
+            return;
+        }
+        self.font_size = next;
+        self.metrics = super::term_render::Metrics::measure(cx, next);
+        cx.notify();
+    }
+
+    pub(super) fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.vt.borrow_mut().scroll_to_bottom();
+        self.scroll_accum_y = 0.0;
+        cx.notify();
+    }
+
+    pub(super) fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| state.focus(window, cx));
+        platform::show_keyboard();
     }
 
     /// 开一条新的终端流（首次进入与断线后重连都走这里）。

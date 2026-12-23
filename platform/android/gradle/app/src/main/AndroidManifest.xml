@@ -12,6 +12,8 @@
     <!-- 连接桌面端的 remote-connect 服务（HTTP + WebSocket）。 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 扫描桌面端二维码配对。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <!-- 没有 Vulkan 的设备回退到 OpenGL ES。 -->
     <uses-feature
@@ -27,6 +29,14 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature
         android:name="android.hardware.touchscreen"
+        android:required="false"
+    />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false"
+    />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
         android:required="false"
     />
 
@@ -69,6 +79,14 @@
                 <data android:scheme="zhuye" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name="com.asketisch.zhuyemobile.QrScannerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        />
     </application>
 
 </manifest>

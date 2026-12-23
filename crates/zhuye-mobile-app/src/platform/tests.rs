@@ -76,3 +76,68 @@ fn seed_routes_map_to_screens() {
     };
     assert_eq!(seed_route(&empty_file, "p"), None);
 }
+
+#[test]
+fn scanned_pairing_accepts_qr_urls_and_deep_links() {
+    use super::parse_scanned_pairing;
+
+    let with_token = "  http://mac.tail1234.ts.net:4732/mobile?token=abc%20def  ";
+    assert_eq!(
+        parse_scanned_pairing(with_token).as_deref(),
+        Ok("http://mac.tail1234.ts.net:4732/mobile?token=abc%20def")
+    );
+    assert_eq!(
+        parse_scanned_pairing("http://100.64.0.10:4732/mobile").as_deref(),
+        Ok("http://100.64.0.10:4732/mobile")
+    );
+
+    let inner = "http://100.64.0.1:4732/mobile?token=secret";
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("url", inner)
+        .finish();
+    assert_eq!(
+        parse_scanned_pairing(&format!("zhuye://add?{encoded}")).as_deref(),
+        Ok(inner)
+    );
+}
+
+#[test]
+fn scanned_pairing_rejects_invalid_or_unsafe_payloads() {
+    use super::parse_scanned_pairing;
+
+    assert!(parse_scanned_pairing("").is_err());
+    assert!(parse_scanned_pairing("   ").is_err());
+    assert!(parse_scanned_pairing("zhuye://open").is_err());
+    assert!(parse_scanned_pairing("ftp://100.64.0.1:4732").is_err());
+    assert!(parse_scanned_pairing("http://user:pass@100.64.0.1:4732").is_err());
+    assert!(parse_scanned_pairing("http://100.64.0.1:4732/a\nb").is_err());
+    assert!(parse_scanned_pairing("http://100.64.0.1:4732/\u{0007}").is_err());
+    assert!(parse_scanned_pairing(&"a".repeat(2049)).is_err());
+}
+
+#[test]
+fn scan_inbox_caps_queue_and_preserves_order() {
+    use super::scan::{ScanResult, push_scan_result, take_pending_scan};
+
+    while take_pending_scan().is_some() {}
+    for i in 0..6 {
+        push_scan_result(ScanResult::Code(format!("http://100.64.0.{i}:4732")));
+    }
+    assert_eq!(
+        take_pending_scan(),
+        Some(ScanResult::Code("http://100.64.0.2:4732".into()))
+    );
+    assert_eq!(
+        take_pending_scan(),
+        Some(ScanResult::Code("http://100.64.0.3:4732".into()))
+    );
+    assert_eq!(
+        take_pending_scan(),
+        Some(ScanResult::Code("http://100.64.0.4:4732".into()))
+    );
+    assert_eq!(
+        take_pending_scan(),
+        Some(ScanResult::Code("http://100.64.0.5:4732".into()))
+    );
+    assert_eq!(take_pending_scan(), None);
+}

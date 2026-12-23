@@ -1,10 +1,12 @@
-# 烛夜移动端发布构建。
+# 烛夜移动端发版前预检与正式发版（参考 ZhuYe-Desktop release.yml）。
 #
-# 由 `git push --tags v*` 触发正式发布，或从 Actions 页手动 `workflow_dispatch`
-# 做编译发布预演。预演会打出 Android Release APK 与 iOS 模拟器 Release 包、
-# 校验真机 Rust 库能编过，并生成 SHA256；只有 tag 推送才创建 GitHub Release。
-# 发布平台只有 iOS 与 Android。Android 已配齐 ANDROID_KEYSTORE_* Secrets 时走正式签名，
-# 未配置时回退 debug keystore 签名以产出可安装的测试包；iOS 预演产物是模拟器 .app，不是签名 IPA。
+# - 手动执行（workflow_dispatch）：完整发版前预检（版本一致性、全工作区 fmt/clippy/test、
+#   Android arm64 Release APK 签名校验、iOS 真机静态库 + 模拟器 Release 包、SHA256SUMS 与预演摘要），
+#   不创建 GitHub Release。
+# - 推送 tag（v*）：跑通相同门禁并校验 tag 与三处版本号一致后，自动创建 GitHub Release 并上传产物。
+#
+# 发布平台只有 iOS 与 Android。Android 配齐 ANDROID_KEYSTORE_* Secrets 时走正式签名，
+# 未配置时回退 debug keystore 签名以产出可安装的测试包；iOS 产物为模拟器 Release .app（非签名 IPA）。
 
 name: release
 
@@ -26,8 +28,77 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  gate:
+    name: pre-release gate (version + fmt + core)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version parity & static rules
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, plistlib, re, sys, xml.etree.ElementTree as ET
+
+          for path in (
+              "platform/android/gradle/app/src/main/AndroidManifest.xml",
+              "platform/android/gradle/app/src/main/res/values/colors.xml",
+          ):
+              ET.parse(path)
+
+          with open("platform/ios/Info.plist", "rb") as f:
+              plist_ver = plistlib.load(f)["CFBundleShortVersionString"]
+
+          cargo_toml = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m_cargo = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', cargo_toml)
+          gradle = pathlib.Path("platform/android/gradle/app/build.gradle.kts").read_text(encoding="utf-8")
+          m_gradle = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+          if not m_cargo or not m_gradle:
+              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号")
+          cargo_ver, gradle_ver = m_cargo.group(1), m_gradle.group(1)
+          if len({cargo_ver, gradle_ver, plist_ver}) != 1:
+              sys.exit(f"FAIL: 版本号不一致 Cargo.toml={cargo_ver} gradle={gradle_ver} Info.plist={plist_ver}")
+
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag_ver = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+              if tag_ver != cargo_ver:
+                  sys.exit(f"FAIL: tag {os.environ['GITHUB_REF_NAME']} 与版本号 {cargo_ver} 不一致")
+
+          oversized = []
+          for rs in sorted(pathlib.Path("crates").rglob("*.rs")):
+              lines = len(rs.read_text(encoding="utf-8").splitlines())
+              if lines > 500:
+                  oversized.append(f"{rs}: {lines}")
+          if oversized:
+              sys.exit("FAIL: 以下 Rust 文件超过 500 行上限：\n" + "\n".join(oversized))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={cargo_ver}\n")
+          print(f"OK: pre-release gate passed for v{cargo_ver}")
+          PY
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-core
+          shared-key: ubuntu-x64
+          save-if: false
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy & test (zhuye-mobile-core)
+        run: |
+          cargo clippy --locked -p zhuye-mobile-core --all-targets -- -D warnings
+          cargo test --locked -p zhuye-mobile-core
+
   android:
     name: Android release APK (arm64-v8a)
+    needs: [gate]
     runs-on: ubuntu-latest
     outputs:
       signing_mode: ${{ steps.signing.outputs.mode }}
@@ -54,21 +125,42 @@ jobs:
           rustup target add aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-android
+          shared-key: ubuntu-android-arm64
+          save-if: false
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('platform/android/gradle/**/*.gradle*', 'platform/android/gradle/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure Maven Central mirror (avoid CI 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/ci-mirror.gradle <<'EOF'
+          gradle.settingsEvaluated { settings ->
+              def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+              def central = "https://repo.maven.apache.org/maven2/"
+              [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+                  def targets = repos.findAll { repo ->
+                      repo.metaClass.respondsTo(repo, "getUrl") && repo.url.toString().contains("repo.maven.apache.org")
+                  }
+                  targets.each { repo -> repo.url = uri(mirror) }
+                  if (!targets.isEmpty()) {
+                      repos.maven { url = uri(central) }
+                  }
+              }
+          }
+          EOF
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-
-      - name: Check version matches tag
-        if: github.ref_type == 'tag'
-        run: |
-          set -euo pipefail
-          cargo_ver="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version = /{print; exit}' Cargo.toml | cut -d'"' -f2)"
-          gradle_ver="$(grep -E 'versionName\s*=' platform/android/gradle/app/build.gradle.kts | head -1 | cut -d'"' -f2)"
-          tag_ver="${GITHUB_REF_NAME#v}"
-          if [ "$tag_ver" != "$cargo_ver" ] || [ "$tag_ver" != "$gradle_ver" ]; then
-            echo "FAIL: tag v${tag_ver} != Cargo.toml (${cargo_ver}) / build.gradle.kts (${gradle_ver})" >&2
-            exit 1
-          fi
 
       - name: Prepare Android signing
         id: signing
@@ -132,7 +224,9 @@ jobs:
           retention-days: 30
 
   ios:
-    name: iOS release compile
+    name: Full check & iOS release compile
+    needs: [gate]
+    # macos-14 在本仓库会被解析成不受支持的 macos-14-arm64，任务直接取消；与 ZhuYe-Desktop 一样使用 macos-latest。
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,21 +237,17 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-ios
+          shared-key: macos-arm64
+          save-if: false
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Check version matches tag
-        if: github.ref_type == 'tag'
-        run: |
-          set -euo pipefail
-          cargo_ver="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version = /{print; exit}' Cargo.toml | cut -d'"' -f2)"
-          plist_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' platform/ios/Info.plist)"
-          tag_ver="${GITHUB_REF_NAME#v}"
-          if [ "$tag_ver" != "$cargo_ver" ] || [ "$tag_ver" != "$plist_ver" ]; then
-            echo "FAIL: tag v${tag_ver} != Cargo.toml (${cargo_ver}) / Info.plist (${plist_ver})" >&2
-            exit 1
-          fi
+      # 合并进同一台 macOS runner，避免二次排队；覆盖 zhuye-mobile-app 的 clippy 与全部单测。
+      - name: Full workspace check (clippy + tests)
+        run: scripts/check.sh --no-fmt
 
       # 真机库必须能编过；没有开发者签名，所以不产出可安装的 IPA。
       - name: Build iOS device Rust library (release)
@@ -183,8 +273,8 @@ jobs:
           retention-days: 30
 
   publish:
-    name: verify release bundle
-    needs: [android, ios]
+    name: verify & publish release
+    needs: [gate, android, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -196,9 +286,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Write checksums and preview summary
+      - name: Write checksums and release body
         env:
           SIGNING_MODE: ${{ needs.android.outputs.signing_mode }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          IS_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           ls -la release-assets
@@ -206,32 +298,46 @@ jobs:
           test -f release-assets/zhuye-mobile-ios-simulator-release.zip
           (
             cd release-assets
-            sha256sum -- * > SHA256SUMS.txt
+            rm -f SHA256SUMS.txt
+            LC_ALL=C sha256sum -- * > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
           if [ "${SIGNING_MODE}" = "release" ]; then
-            android_note="正式签名 arm64 Release APK"
+            android_note="正式签名 arm64 Release APK（\`zhuye-mobile-android-arm64.apk\`）"
           else
-            android_note="debug keystore 测试签名 arm64 Release APK（可直接安装；未配置正式签名 Secrets，后续换正式签名或重跑覆盖升级时需先卸载旧包）"
+            android_note="debug keystore 测试签名 arm64 Release APK（\`zhuye-mobile-android-arm64.apk\`，可直接安装；未配置正式签名 Secrets，后续换签名覆盖升级需先卸载旧包）"
           fi
           {
-            echo "## 发布预演"
+            echo "## ZhuYe Mobile v${VERSION}"
             echo
             echo "- Android：${android_note}"
-            echo "- iOS：模拟器 Release .app；真机只验证了 Release 静态库，没有签名 IPA"
+            echo "- iOS：模拟器 Release 包（\`zhuye-mobile-ios-simulator-release.zip\`）；真机已验证 Release 静态库编译，暂未产出签名 IPA"
             echo
-            echo '```'
+            echo "### SHA256 校验和"
+            echo
+            echo '```text'
             cat release-assets/SHA256SUMS.txt
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            if [ "${IS_TAG}" != "true" ]; then
+              echo
+              echo "> 发版前预检已通过；确认无误后可执行以下指令正式发版："
+              echo "> \`git tag v${VERSION} && git push origin v${VERSION}\`"
+            fi
+          } > release-body.md
+
+      - name: Preview release body (dry-run summary)
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+        run: cat release-body.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Attach to GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-body.md
           files: |
             release-assets/zhuye-mobile-android-arm64.apk
             release-assets/zhuye-mobile-ios-simulator-release.zip
             release-assets/SHA256SUMS.txt
           generate_release_notes: true
+          make_latest: "true"
           fail_on_unmatched_files: true

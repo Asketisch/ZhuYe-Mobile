@@ -3,6 +3,7 @@
 //! 手机只是显示与输入：shell 跑在桌面端，这里解析它输出的转义序列并把按键发回去。
 
 mod input_bar;
+mod palette;
 mod term_render;
 mod term_screen;
 mod term_view;

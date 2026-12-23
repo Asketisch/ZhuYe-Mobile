@@ -10,12 +10,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, EventEmitter, Subscription, Window, div,
-    prelude::*,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IconName, Sizable,
+    Disableable, IconName, Sizable,
     input::{InputEvent, Textarea, TextareaState},
 };
 use zhuye_mobile_core::{
@@ -25,8 +24,11 @@ use zhuye_mobile_core::{
 
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
+use crate::theme;
 use crate::ui::workspace::diff::{FileDiff, parse_unified_diff};
-use crate::ui::{card, empty_hint, error_box, loading_row, page, section_title};
+use crate::ui::{
+    card, empty_hint, error_box, grouped_card, hairline_divider, loading_row, page, section_title,
+};
 use rows::{branch_card, entry_row, log_row};
 
 /// 提交记录最多显示条数。
@@ -317,6 +319,7 @@ impl EventEmitter<Nav> for GitView {}
 
 impl Render for GitView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = theme::palette();
         let empty_message = self.message.read(cx).value().trim().is_empty();
         let mut body = page("git-page");
         if let Some(msg) = &self.error {
@@ -333,11 +336,15 @@ impl Render for GitView {
         }
 
         let writable = self.writable(cx);
-        let has_staged = loaded.status.entries.iter().any(|e| e.staged);
+        let staged: Vec<_> = loaded.status.entries.iter().filter(|e| e.staged).collect();
+        let unstaged: Vec<_> = loaded.status.entries.iter().filter(|e| !e.staged).collect();
+        let has_staged = !staged.is_empty();
+
         body = body.child(branch_card(self, cx));
         if writable {
             body = body.child(
                 card(cx)
+                    .when(has_staged, |d| d.border_color(p.accent_line))
                     .child(
                         Textarea::new(&self.message)
                             .disabled(self.busy)
@@ -362,23 +369,55 @@ impl Render for GitView {
         } else {
             body = body.child(
                 div()
+                    .px(px(2.0))
                     .text_xs()
-                    .text_color(cx.theme().warning)
+                    .text_color(p.warn)
                     .child("只读：桌面端未允许远程写入"),
             );
         }
 
-        let entries = &loaded.status.entries;
-        body = body.child(section_title(format!("改动 ({})", entries.len()), cx));
-        if entries.is_empty() {
-            body = body.child(empty_hint("工作区是干净的", cx));
+        if staged.is_empty() && unstaged.is_empty() {
+            body = body
+                .child(section_title("改动 (0)", cx))
+                .child(empty_hint("工作区是干净的", cx));
+        } else {
+            if !staged.is_empty() {
+                let mut group = grouped_card();
+                for (idx, entry) in staged.iter().enumerate() {
+                    if idx > 0 {
+                        group = group.child(hairline_divider());
+                    }
+                    group = group.child(entry_row(self, entry, writable, cx));
+                }
+                body = body
+                    .child(section_title(format!("已暂存 ({})", staged.len()), cx))
+                    .child(group);
+            }
+            if !unstaged.is_empty() {
+                let mut group = grouped_card();
+                for (idx, entry) in unstaged.iter().enumerate() {
+                    if idx > 0 {
+                        group = group.child(hairline_divider());
+                    }
+                    group = group.child(entry_row(self, entry, writable, cx));
+                }
+                body = body
+                    .child(section_title(format!("未暂存 ({})", unstaged.len()), cx))
+                    .child(group);
+            }
         }
-        let rows: Vec<AnyElement> = entries
-            .iter()
-            .map(|entry| entry_row(self, entry, writable, cx))
-            .collect();
-        body.children(rows)
-            .child(section_title("提交记录", cx))
-            .children(loaded.log.iter().map(|entry| log_row(entry, cx)))
+
+        body = body.child(section_title("提交记录", cx));
+        if loaded.log.is_empty() {
+            return body.child(empty_hint("暂无提交记录", cx));
+        }
+        let mut logs = grouped_card();
+        for (idx, entry) in loaded.log.iter().enumerate() {
+            if idx > 0 {
+                logs = logs.child(hairline_divider());
+            }
+            logs = logs.child(log_row(entry, cx));
+        }
+        body.child(logs)
     }
 }

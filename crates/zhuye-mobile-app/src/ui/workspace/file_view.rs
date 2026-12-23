@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Entity, EventEmitter, Subscription, Window, div,
-    prelude::*,
+    prelude::*, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{
@@ -18,7 +18,8 @@ use zhuye_mobile_core::protocol::FileContent;
 
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
-use crate::ui::{error_box, human_size, loading_row, pill};
+use crate::theme;
+use crate::ui::{error_box, header_bar, human_size, loading_row, pill, status_dot};
 
 pub struct FileView {
     app: Entity<AppState>,
@@ -250,160 +251,189 @@ impl EventEmitter<Nav> for FileView {}
 
 impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = theme::palette();
+        let mono = cx.theme().mono_font_family.clone();
+        let name = self.file_name().to_owned();
         let Some(content) = &self.content else {
-            let mut waiting = pageless(cx).p_4().gap_2();
+            let waiting = pageless().child(
+                header_bar()
+                    .child(
+                        Button::new("file-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .accessibility_label("返回")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Nav::Pop))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(p.fg)
+                            .truncate()
+                            .child(name),
+                    ),
+            );
+            let mut body = div().flex_1().p_4().flex().flex_col().gap_2();
             if let Some(msg) = &self.error {
-                waiting = waiting.child(error_box(msg.clone(), cx)).child(
-                    Button::new("file-retry")
-                        .outline()
-                        .small()
-                        .label("重试")
-                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                body = body.child(error_box(msg.clone(), cx)).child(
+                    div().flex().child(
+                        Button::new("file-retry")
+                            .outline()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    ),
                 );
             }
             if self.loading {
-                waiting = waiting.child(loading_row("正在读取文件…", cx));
+                body = body.child(loading_row("正在读取文件…", cx));
             }
-            return waiting;
+            return waiting.child(body);
         };
         // 只拷贝三个标量字段，避免每次击键克隆整份（最高 1 MiB）文件内容。
         let (size, binary, truncated) = (content.size, content.binary, content.truncated);
         let writable = self.writable(cx);
         let can_edit = writable && !binary && !truncated;
-        let mut meta: Vec<AnyElement> = vec![pill(human_size(size), theme.muted_foreground)];
+        let mut meta: Vec<AnyElement> = vec![pill(human_size(size), p.fg_3)];
         if binary {
-            meta.push(pill("二进制", theme.warning));
+            meta.push(pill("二进制", p.warn));
         }
         if truncated {
-            meta.push(pill("文件过大，已截断", theme.warning));
+            meta.push(pill("已截断", p.warn));
         }
-        if self.dirty {
-            meta.push(pill("未保存", theme.warning));
+        if !writable {
+            meta.push(pill("只读", p.warn));
         }
-        let actions = if self.editing {
-            vec![
-                div().flex_1().child(
+
+        let mut bar = header_bar()
+            .child(
+                Button::new("file-back")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("返回")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Nav::Pop))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(p.fg)
+                            .truncate()
+                            .child(name),
+                    )
+                    .when(self.dirty, |d| d.child(status_dot(p.accent, 7.0))),
+            );
+        if self.editing {
+            bar = bar
+                .child(
                     Button::new("file-cancel")
-                        .outline()
+                        .ghost()
                         .small()
-                        .w_full()
-                        .label("放弃修改")
+                        .label("取消")
                         .disabled(self.saving)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_editing(cx))),
-                ),
-                div().flex_1().child(
+                )
+                .child(
                     Button::new("file-save")
                         .primary()
                         .small()
-                        .w_full()
-                        .label(if self.saving {
-                            "保存中…"
-                        } else {
-                            "保存"
-                        })
+                        .label(if self.saving { "保存中" } else { "保存" })
                         .disabled(self.saving || !self.dirty)
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                ),
-            ]
+                );
         } else {
-            vec![
-                div().flex_1().child(
+            bar = bar
+                .child(
+                    Button::new("file-copy")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Copy)
+                        .accessibility_label("复制全文")
+                        .disabled(binary)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+                )
+                .child(
                     Button::new("file-edit")
                         .outline()
                         .small()
-                        .w_full()
-                        .icon(IconName::Settings)
                         .label("编辑")
                         .disabled(!can_edit)
                         .on_click(cx.listener(|this, _, _, cx| this.start_editing(cx))),
-                ),
-                div().flex_1().child(
-                    Button::new("file-copy")
-                        .outline()
-                        .small()
-                        .w_full()
-                        .icon(IconName::Copy)
-                        .label("复制")
-                        .disabled(binary)
-                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                ),
-            ]
-        };
-        let header = div()
+                );
+        }
+
+        let meta_strip = div()
             .flex_none()
-            .px_4()
-            .pt_2()
-            .pb_2()
+            .w_full()
             .flex()
-            .flex_col()
-            .gap_2()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(6.0))
+            .bg(p.bg)
+            .border_b_1()
+            .border_color(p.line_subtle)
             .child(
                 div()
-                    .text_sm()
-                    .font_semibold()
-                    .truncate()
-                    .child(self.file_name().to_owned()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(mono)
+                    .text_size(px(11.0))
+                    .text_color(p.fg_4)
                     .truncate()
                     .child(self.path.clone()),
             )
-            .child(div().flex().flex_row().flex_wrap().gap_1().children(meta))
-            .when(!can_edit && writable, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("只能预览：二进制或被截断的文件不能在移动端编辑"),
-                )
-            })
-            .when(!writable, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child("只读：桌面端未允许远程写入"),
-                )
-            })
-            .child(div().flex().flex_row().gap_2().children(actions));
-        pageless(cx)
-            .child(header)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .children(meta),
+            );
+
+        pageless()
+            .child(bar)
+            .child(meta_strip)
             .when(binary, |d| {
                 d.child(
                     div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .px_4()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(p.fg_3)
                         .child("二进制文件，无法在移动端预览。"),
                 )
             })
             .when(!binary, |d| {
                 d.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(
-                            Editor::new(&self.editor)
-                                .size_full()
-                                .readonly(!self.editing || self.saving)
-                                .appearance(false),
-                        ),
+                    div().flex_1().min_h_0().bg(p.term_bg).child(
+                        Editor::new(&self.editor)
+                            .size_full()
+                            .readonly(!self.editing || self.saving)
+                            .appearance(false),
+                    ),
                 )
             })
     }
 }
 
 /// 不带滚动的外层容器：文件页由编辑器自己滚动。
-fn pageless(cx: &gpui::App) -> gpui::Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .bg(cx.theme().background)
+fn pageless() -> gpui::Div {
+    div().size_full().flex().flex_col().bg(theme::palette().bg)
 }

@@ -18,13 +18,45 @@ pub mod android;
 mod http_client;
 #[cfg(target_os = "ios")]
 pub mod ios;
+mod scan;
+pub mod token_store;
+
+pub use scan::{ScanResult, parse_scanned_pairing, start_qr_scan, take_pending_scan};
 
 /// 是否运行在触屏移动端：决定回车是换行还是发送、是否弹出软键盘等交互细节。
 pub const IS_MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
-/// 图标资源：GPUI Kit 内置的 Lucide 默认图标集，供组件库与 `IconName` 解析。
-pub fn assets() -> gpui_kit::assets::Assets {
-    gpui_kit::assets::Assets::new("")
+// 默认图标集不含扫码图标，仅额外嵌入 `ScanQrCode`，避免引入全量图标膨胀包体积。
+gpui_kit::assets::icon_assets!(ExtraIcons, [ScanQrCode]);
+
+/// 图标资源：默认 Lucide 图标集 + 扫码图标。
+pub struct AppAssets {
+    default: gpui_kit::assets::Assets,
+}
+
+impl gpui::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Ok(Some(data)) = ExtraIcons.load(path) {
+            return Ok(Some(data));
+        }
+        self.default.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<gpui::SharedString>> {
+        let mut items = self.default.list(path)?;
+        for extra in ExtraIcons.list(path)? {
+            if !items.contains(&extra) {
+                items.push(extra);
+            }
+        }
+        Ok(items)
+    }
+}
+
+pub fn assets() -> AppAssets {
+    AppAssets {
+        default: gpui_kit::assets::Assets::new(""),
+    }
 }
 
 /// 主窗口参数：移动端全屏，桌面预览为手机尺寸。

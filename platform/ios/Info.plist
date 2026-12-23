@@ -18,9 +18,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.0.1</string>
+    <string>0.0.2</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>CFBundleIconName</key>
     <string>AppIcon</string>
     <key>LSRequiresIPhoneOS</key>
@@ -66,6 +66,8 @@
     <!-- iOS 14+ 访问局域网地址（如 192.168.x.x 调试或同网段桌面端）时系统会请求本地网络权限。 -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>连接同一网络中的 ZhuYe 桌面端。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>扫描 ZhuYe 桌面端二维码以添加设备。</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
