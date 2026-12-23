@@ -41,9 +41,8 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(runtime: RuntimeHandle, cx: &mut Context<Self>) -> Self {
         let _ = cx;
-        let runtime = RuntimeHandle::new().unwrap_or_else(|e| panic!("启动网络线程失败：{e}"));
         let mut startup_warnings = Vec::new();
         let (store, mut peers) = match crate::platform::data_dir() {
             Ok(dir) => match PeerStore::new(&dir) {
@@ -255,7 +254,33 @@ fn hydrate_and_migrate_tokens(
     warnings: &mut Vec<String>,
 ) {
     use crate::platform::token_store;
-    if !token_store::is_secure_backed() {
+    migrate_tokens_with(
+        store,
+        peers,
+        warnings,
+        token_store::is_secure_backed(),
+        token_store::save_token,
+        token_store::load_token,
+    );
+}
+
+/// 可测试的口令回填与迁移流程（方案 A，严格 fail-closed）：
+///
+/// 只要本次启动有任意条目成功迁入系统密钥库并触发写盘，落盘副本一律剥离全部明文口令，
+/// 绝不把迁移失败条目的明文重新写回 `peers.json`（失败条目仅保留本次运行内存并提示重设）；
+/// 若没有任何条目迁移成功，则不覆写原文件，留待下次启动重试。
+fn migrate_tokens_with<S, L>(
+    store: &PeerStore,
+    peers: &mut [PeerConfig],
+    warnings: &mut Vec<String>,
+    is_secure_backed: bool,
+    mut save_token: S,
+    mut load_token: L,
+) where
+    S: FnMut(&str, &str) -> Result<(), String>,
+    L: FnMut(&str) -> Result<Option<String>, String>,
+{
+    if !is_secure_backed {
         return;
     }
     let mut migrated = false;
@@ -268,22 +293,20 @@ fn hydrate_and_migrate_tokens(
             .filter(|t| !t.is_empty())
             .map(str::to_owned);
         if let Some(tok) = legacy {
-            match token_store::save_token(&peer.id, &tok) {
+            match save_token(&peer.id, &tok) {
                 Ok(()) => {
                     migrated = true;
-                    disk_peers.push(strip_token(peer));
                 }
                 Err(e) => {
                     log::warn!("迁移设备口令到系统密钥库失败（{}）：{e}", peer.id);
                     warnings.push(format!(
-                        "设备「{}」口令迁移至系统密钥库失败，本次仍可连接但请在下次保存时重试：{e}",
+                        "设备「{}」口令未迁入系统密钥库，本次仍可连接，重启后需重新扫码或补填：{e}",
                         peer.label
                     ));
-                    disk_peers.push(peer.clone());
                 }
             }
         } else {
-            match token_store::load_token(&peer.id) {
+            match load_token(&peer.id) {
                 Ok(Some(tok)) => peer.auth_token = Some(tok),
                 Ok(None) => {}
                 Err(e) => {
@@ -294,8 +317,8 @@ fn hydrate_and_migrate_tokens(
                     ));
                 }
             }
-            disk_peers.push(strip_token(peer));
         }
+        disk_peers.push(strip_token(peer));
     }
     if migrated {
         if let Err(e) = store.save(&disk_peers) {
@@ -303,3 +326,7 @@ fn hydrate_and_migrate_tokens(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "app_state_tests.rs"]
+mod tests;

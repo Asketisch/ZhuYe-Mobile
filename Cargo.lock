@@ -4846,8 +4846,8 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.27"
-source = "git+https://github.com/Asketisch/ZhuYe.git?rev=190fef4d1b91f6da21b7402d169aa05287cb421a#190fef4d1b91f6da21b7402d169aa05287cb421a"
+version = "0.1.28"
+source = "git+https://github.com/Asketisch/ZhuYe.git?rev=aec3142dcd34499a474f7189078bcf074c8714b6#aec3142dcd34499a474f7189078bcf074c8714b6"
 dependencies = [
  "async-trait",
  "chrono",

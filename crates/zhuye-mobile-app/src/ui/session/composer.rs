@@ -90,6 +90,9 @@ impl ChatView {
             }
             _ => None,
         };
+        let snapshot_banner = (!self.model.items.is_empty())
+            .then(|| self.snapshot_error.clone())
+            .flatten();
         let mode = self.model.permission_mode.clone();
         let (dot_color, link_label) = link_status(&self.link);
         div()
@@ -136,7 +139,7 @@ impl ChatView {
                             .small()
                             .icon(IconName::RefreshCw)
                             .accessibility_label("刷新")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
                     ),
             )
             .when_some(reason, |d, (is_failed, reason)| {
@@ -153,6 +156,36 @@ impl ChatView {
                         .text_color(color)
                         .truncate()
                         .child(reason),
+                )
+            })
+            .when_some(snapshot_banner, |d, err| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py(px(4.0))
+                        .bg(p.warn.opacity(0.10))
+                        .border_b_1()
+                        .border_color(p.warn.opacity(0.28))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(p.warn)
+                                .truncate()
+                                .child(format!("历史未加载：{err}")),
+                        )
+                        .child(
+                            Button::new("chat-banner-retry-snapshot")
+                                .ghost()
+                                .xsmall()
+                                .label("重试")
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
+                        ),
                 )
             })
             .into_any_element()

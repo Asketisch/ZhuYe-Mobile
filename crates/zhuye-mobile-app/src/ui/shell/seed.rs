@@ -13,6 +13,9 @@ use crate::platform;
 const SEND_DELAY: Duration = Duration::from_millis(2500);
 
 pub(super) fn apply_seed(shell: &mut AppShell, window: &mut Window, cx: &mut Context<AppShell>) {
+    let Some(app) = shell.app.clone() else {
+        return;
+    };
     let Some(seed) = platform::seed() else {
         return;
     };
@@ -26,8 +29,7 @@ pub(super) fn apply_seed(shell: &mut AppShell, window: &mut Window, cx: &mut Con
         };
         let mut peer = PeerConfig::from_draft(&draft, Some("预览设备"));
         // 地址相同的旧记录沿用其 id，避免每次启动都多出一条。
-        if let Some(existing) = shell
-            .app
+        if let Some(existing) = app
             .read(cx)
             .peers
             .iter()
@@ -36,7 +38,7 @@ pub(super) fn apply_seed(shell: &mut AppShell, window: &mut Window, cx: &mut Con
             peer.id = existing.id.clone();
         }
         let id = peer.id.clone();
-        let saved = shell.app.update(cx, |app, cx| app.upsert_peer(peer, cx));
+        let saved = app.update(cx, |app, cx| app.upsert_peer(peer, cx));
         if let Err(e) = saved {
             log::error!("写入预览设备失败：{e}");
             return None;

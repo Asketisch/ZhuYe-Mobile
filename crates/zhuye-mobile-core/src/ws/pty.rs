@@ -165,7 +165,14 @@ impl PtyStream {
 async fn run_loop(url: String, mut cmds: mpsc::Receiver<PtyCommand>, ev: mpsc::Sender<PtyEvent>) {
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_with_config(url.as_str(), None, true),
+        tokio_tungstenite::connect_async_with_config(
+            url.as_str(),
+            Some(super::util::ws_config(
+                super::util::PTY_WS_MAX_MESSAGE_BYTES,
+                super::util::PTY_WS_MAX_FRAME_BYTES,
+            )),
+            true,
+        ),
     )
     .await;
     let ws = match connected {

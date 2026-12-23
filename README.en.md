@@ -131,8 +131,8 @@ scripts/check.sh                   # cargo fmt --check + clippy + tests
 cargo test -p zhuye-mobile-core    # GUI-free core tests (runs on Linux/macOS)
 ```
 
-- **CI** (`.github/workflows/ci.yml`): lightweight Ubuntu checks on push to `main` (ignoring doc-only changes), PRs, or manual dispatch (`fmt`, XML/Plist + version parity + 500-line checks, `zhuye-mobile-core` clippy + unit tests).
-- **Pre-release & Release** (`.github/workflows/release.yml`): run manually (`workflow_dispatch`) for full pre-release verification (pre-release gate, Android arm64 Release APK with signature verification + Gradle cache/mirror, single-runner macOS full workspace `scripts/check.sh` + iOS device static lib & simulator release `.app`, `SHA256SUMS.txt`, and dry-run summary), then push a matching `v*` tag to publish the GitHub Release. Android uses `ANDROID_KEYSTORE_*` secrets when configured and falls back to debug keystore signing otherwise (uninstall the previous app when switching signatures).
+- **CI** (`.github/workflows/ci.yml`): runs on push to `main` (ignoring doc-only changes), PRs, and manual dispatch (`fmt`, XML/Plist + version parity + 500-line checks, `zhuye-mobile-core` clippy + unit tests, and macOS `zhuye-mobile-app` clippy + unit tests).
+- **Pre-release & Release** (`.github/workflows/release.yml`): run manually (`workflow_dispatch`) for full pre-release verification (pre-release gate, Android arm64 Release APK with signature verification + Gradle cache/mirror, single-runner macOS full workspace `scripts/check.sh` + iOS device static lib & simulator release `.app`, `SHA256SUMS.txt`, and dry-run summary), then push a matching `v*` tag to publish the GitHub Release. Android `v*` tag releases **require** `ANDROID_KEYSTORE_*` secrets (failing immediately if missing); only manual pre-release runs and local builds fall back to debug keystore signing (uninstall the previous app when switching signatures).
 
 ---
 

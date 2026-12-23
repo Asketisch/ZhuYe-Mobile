@@ -283,7 +283,14 @@ async fn connect_once(
 ) -> Outcome {
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_with_config(url, None, true),
+        tokio_tungstenite::connect_async_with_config(
+            url,
+            Some(super::util::ws_config(
+                super::util::SESSION_WS_MAX_MESSAGE_BYTES,
+                super::util::SESSION_WS_MAX_FRAME_BYTES,
+            )),
+            true,
+        ),
     )
     .await;
     let (ws, _resp) = match connected {

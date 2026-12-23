@@ -1,8 +1,23 @@
 //! WS 公共工具：错误归类与增量 UTF-8 解码。
 
 use tokio_tungstenite::tungstenite::error::Error as WsError;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::error::MobileError;
+
+/// 会话流单条消息上限 8 MiB、单帧上限 4 MiB（留足大工具输出余量，远低于默认 64 MiB）。
+pub(crate) const SESSION_WS_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const SESSION_WS_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// 终端流单条消息上限 1 MiB、单帧上限 512 KiB（对齐 `MAX_BACKLOG_BYTES`）。
+pub(crate) const PTY_WS_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const PTY_WS_MAX_FRAME_BYTES: usize = 512 * 1024;
+
+/// 构造收紧单帧 / 单消息字节上限的 WebSocket 配置，防止异常对端拉爆内存。
+pub(crate) fn ws_config(max_message_bytes: usize, max_frame_bytes: usize) -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(max_message_bytes))
+        .max_frame_size(Some(max_frame_bytes))
+}
 
 /// 把 tungstenite 错误归并为中文提示；HTTP 握手被拒（401 / 403 / 404 / 426）沿用状态码与响应体归类。
 pub(crate) fn describe_ws_error(e: WsError) -> String {

@@ -34,7 +34,7 @@
 | `runtime` | 常驻 tokio 运行时 | 独立线程；`spawn(f) -> oneshot::Receiver`，调用方可在 GPUI 执行器里 `.await`，**不在 GPUI 线程 block_on** |
 | `http` | `PeerClient` | `/status`、`/mobile/api/bootstrap`、`/mobile/api/live-sessions`、`/v1/workspaces`、`/v1/sessions`、`/mobile/api/sessions/{id}/snapshot`、`/v1/fs/*`、`/v1/search`、`/v1/git/*`（全部 POST） |
 | `error` | `MobileError` | 按状态码 + `{"error"}` 文本归类成中文提示（401 需口令、403 网段/账号/共享/只读、404 mobile 端点未开、超时……）；`Display` 即用户可见文案 |
-| `ws::session` | 会话 WebSocket | `/v1/ws/session?workspace=&session_id=&live=1`；首两帧（plugins 事件 + `SessionConfigured`）；新建会话首连不带 `session_id`，收到 `SessionConfigured` 后记住 id，重连时带上，避免桌面端再开一个空会话；`WireEvent` 容错解码；`Submission` 发送；指数退避重连（800ms·2ⁿ，上限 10s）；回前台重连。`slot=remote` 的只读会话只拉快照，不连会话流 |
+| `ws::session` | 会话 WebSocket | `/v1/ws/session?workspace=&session_id=&live=1`；首两帧（plugins 事件 + `SessionConfigured`）；新建会话首连不带 `session_id`，收到 `SessionConfigured` 后记住 id，重连时带上，避免桌面端再开一个空会话；`WireEvent` 容错解码；`Submission` 发送；流任务自行指数退避重连（800ms·2ⁿ，上限 10s），回前台由界面 `refresh()` 补拉快照。`slot=remote` 的只读会话只拉快照，不连会话流 |
 | `ws::pty` | 终端 WebSocket | `/v1/ws/pty?workspace=`；`WsPtyFrame` 双向帧（`output`/`exit`/`error` ↔ `input`/`resize`）；PTY 不可恢复，断开由界面决定是否重开 |
 | `ops` | `Submission` 构造 | `user_input`、`steer`、`interrupt`、`compact`、`rename_session`、`set_permission_mode`、`approval`（工具/Hook）、`plan_approval`、`ask_user_question_response`、`ask_user_input_response`、`mcp_elicitation_response` —— 与 PWA 发送的 Op 一一对应 |
 | `reducer` | 事件归约 | 快照 `records` + `in_flight_preview` 初始化，再折叠实时 `Event`：`ChatItem` 列表、`pending: HashMap<request_id, PendingInteraction>`、`running` / `permission_mode` / `title`；对齐 PWA `app.js#handleEvent`、`renderSnapshotRecords`、`renderPendingDock` |
@@ -73,7 +73,7 @@
 - `init_deep_links()` / `take_pending_link()`：`zhuye://add?url=<编码后的配对链接>`，平台回调可能来自任意线程，只放进互斥槽，
   由界面线程定时取走（GPUI 的 `AsyncApp` 基于 `Rc`，不能跨线程）。
 - `scan.rs`：`start_qr_scan()` / `take_pending_scan()` / `parse_scanned_pairing()`，延续跨线程收件箱模式，支撑相机扫码配对。
-- `token_store.rs`：iOS Keychain / Android Keystore（AES-256-GCM）口令存储门面；移动端启动自动迁移旧 `peers.json` 明文口令，失败回退 `0o600` `peers.json`。
+- `token_store.rs`：iOS Keychain / Android Keystore（AES-256-GCM）口令存储门面；移动端保存与迁移均禁止将明文口令写回 `peers.json`（保存失败直接报错；启动部分迁移失败时落盘副本统一剥离明文，失败条目仅保留本次内存并告警，全部失败则保留原盘文件等待下次重试）。
 - `assets()`：组合默认 Lucide 图标集与额外嵌入的 `ScanQrCode` 图标。
 - `install_http_client`、`show_keyboard` / `hide_keyboard`、`apply_system_chrome`、剪贴板复制等。
 
@@ -84,7 +84,7 @@
 
 ### 界面结构（`ui/`）
 
-- `shell/`：屏幕栈 + 条件顶栏（`Chat`/`Terminal`/`File` 自带一体式单层顶栏）+ 悬浮胶囊轻提示 + 深链与扫码结果分发（`mod.rs`、`screen.rs`、`toast.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（切到文件页时聊天流继续收事件）。
+- `shell/`：屏幕栈 + 条件顶栏（`Chat`/`Terminal`/`File` 自带一体式单层顶栏）+ 悬浮胶囊轻提示 + 深链与扫码结果分发（`mod.rs`、`screen.rs`、`toast.rs`、`guards.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（例如从会话页触发深链打开添加设备页时原会话流保留在栈中）。当前只有设备详情页会进入会话或终端，同一时刻最多存活 1 个会话流或终端流。
   屏幕不互相持有，发 `Nav` 事件给壳，由壳构造下一屏；回到前台时立即排空深链与扫码收件箱。
 - `widgets.rs`：统一顶栏容器、卡片、分组卡片与 1px 分隔线、凹陷代码容器、状态圆点、圆角图标磁贴、胶囊标签、紧凑空状态与错误/加载态；`diff.rs` 负责 porcelain 代码 → 色调映射与 git diff 头解析。
 - `peers/`：`peers_view`（设备卡片、在线状态点、空态扫码引导卡）、`add_peer`（扫码/粘贴自动解析、自动探测、保留/清除旧口令、保存）与 `add_peer_cards`（扫码主卡、表单行、草稿摘要与探测报告卡）。

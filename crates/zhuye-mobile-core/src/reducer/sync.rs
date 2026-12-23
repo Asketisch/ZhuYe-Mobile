@@ -4,17 +4,17 @@
 //! - 首开会话应先拉快照、再连 WS（见上层 `ChatView::open`），避免并行时历史被丢弃。
 //! - 重连或手动刷新时 WS 已在推流，拉取快照期间先缓冲入站事件（合并连续 delta），
 //!   快照落地后以快照为底并重放缓冲事件；同时保留尚未被快照确认的本地乐观用户输入。
-//! - 已知上游限制：`SessionSnapshot` 暂未携带 `seq` 水位字段。因此当快照已包含
-//!   `in_flight_preview` 时，重放阶段仅在见到新的 `TurnStarted` 后或预览为空时应用
-//!   `*Delta` 事件，避免在同一在途回合内重复拼接字符；完整消息 / 工具结束 / 交互 / 状态变更
-//!   均属幂等或权威事件，一律重放。
+//! - 已知上游限制：`SessionSnapshot` 暂未携带 `seq` 水位字段，且 `RolloutRecord::Message`
+//!   不携带 `submission_id`。因此重连缓冲阶段仅在见到新的 `TurnStarted` 后或预览为空时应用
+//!   `*Delta` 事件，避免同一在途回合内重复拼接字符；本地乐观发送则按同文本在 `model.items`
+//!   中的出现次数水位线（`expected_rank`）叠加回显 `submission_id` 去重。完整消息 / 工具结束 /
+//!   交互 / 状态变更均属幂等或权威事件，一律重放。
 
 use std::collections::VecDeque;
 
-use zhuye_protocol::{Event, EventMsg, MessageRole, RolloutRecord};
+use zhuye_protocol::{Event, EventMsg};
 
-use super::chat_model::ChatModel;
-use super::text::extract_text;
+use super::chat_model::{ChatItem, ChatModel, Role};
 use crate::protocol::SessionSnapshot;
 
 /// 拉快照期间最多缓冲的事件数；连续 delta 会先就地合并，正常不会触及上限。
@@ -27,6 +27,8 @@ struct LocalInput {
     id: String,
     steer: bool,
     text: String,
+    /// 本次发送落地后，模型中同文本用户消息至少应达到的出现次数。
+    expected_rank: usize,
 }
 
 /// 一次 `on_event` / `finish_snapshot` / `abort_snapshot` 调用产生的副作用摘要。
@@ -76,8 +78,9 @@ impl SnapshotSync {
         steer: bool,
         submission_id: &str,
     ) {
+        let expected_rank = count_user_text(&model.items, text).saturating_add(1);
         model.note_user_input(text, steer, submission_id);
-        if !submission_id.is_empty() {
+        if !submission_id.is_empty() && !normalize_user_text(text).is_empty() {
             if self.pending_local.len() >= MAX_LOCAL_INPUTS {
                 self.pending_local.pop_front();
             }
@@ -85,6 +88,7 @@ impl SnapshotSync {
                 id: submission_id.to_owned(),
                 steer,
                 text: text.to_owned(),
+                expected_rank,
             });
         }
     }
@@ -143,10 +147,11 @@ impl SnapshotSync {
         let buffered = std::mem::take(&mut self.buffered);
         model.apply_snapshot(snap);
 
-        // 重新登记仍未被快照收录的本地乐观输入，并保留其气泡与去重 ID。
+        // 仅按权威快照本身产生的条目数校验水位线，避免重加的乐观气泡影响后续条目的判断。
+        let snap_len = model.items.len();
         let mut still_pending = VecDeque::new();
         for item in self.pending_local.drain(..) {
-            if snapshot_contains_user_text(snap, &item.text) {
+            if count_user_text(&model.items[..snap_len], &item.text) >= item.expected_rank {
                 model.remember_submission_id(&item.id);
             } else {
                 model.note_user_input(&item.text, item.steer, &item.id);
@@ -248,28 +253,26 @@ fn try_coalesce_delta(queue: &mut VecDeque<Event>, ev: &Event) -> bool {
     }
 }
 
-fn snapshot_contains_user_text(snap: &SessionSnapshot, raw_text: &str) -> bool {
-    let target = raw_text.trim();
+fn normalize_user_text(raw: &str) -> &str {
+    let s = raw.trim();
+    s.strip_prefix("[引导] ").map_or(s, str::trim)
+}
+
+fn count_user_text(items: &[ChatItem], raw_target: &str) -> usize {
+    let target = normalize_user_text(raw_target);
     if target.is_empty() {
-        return true;
+        return usize::MAX;
     }
-    if snap
-        .in_flight()
-        .is_some_and(|p| p.user_text.trim() == target)
-    {
-        return true;
-    }
-    snap.records
+    items
         .iter()
-        .rev()
-        .filter_map(|record| match record {
-            RolloutRecord::Message {
-                role: MessageRole::User,
-                content,
-                ..
-            } => Some(extract_text(content)),
-            _ => None,
+        .filter(|item| {
+            matches!(
+                item,
+                ChatItem::Message {
+                    role: Role::User,
+                    text,
+                } if normalize_user_text(text) == target
+            )
         })
-        .take(8)
-        .any(|text| text.trim() == target)
+        .count()
 }

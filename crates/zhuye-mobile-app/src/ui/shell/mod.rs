@@ -1,7 +1,8 @@
 //! 导航壳：屏幕栈、顶栏、轻提示与深链分发。
 //!
-//! 只有栈顶屏幕会被渲染；被盖住的屏幕实体仍然存活（例如切到文件页时聊天流继续接收事件），
-//! 回到前台时整体重绘。屏幕之间不互相引用，一律通过 [`Nav`] 事件交给这里处理。
+//! 只有栈顶屏幕会被渲染；被盖住的屏幕实体仍然存活（例如从会话页触发深链打开添加设备页时，
+//! 原会话流仍保留在栈中）。当前只有设备详情页会打开会话或终端，同一时刻最多存活 1 个会话或终端实体。
+//! 屏幕之间不互相引用，一律通过 [`Nav`] 事件交给这里处理。
 
 mod guards;
 mod screen;
@@ -17,6 +18,7 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Sizable, StyledExt};
+use zhuye_mobile_core::RuntimeHandle;
 
 use screen::Screen;
 
@@ -55,7 +57,9 @@ fn decide_back_action(keyboard_height: f32, stack_depth: usize) -> BackAction {
 }
 
 pub struct AppShell {
-    app: Entity<AppState>,
+    app: Option<Entity<AppState>>,
+    /// 网络运行时启动失败时保留错误文案，展示可重试错误页而非 panic/abort（L5）。
+    init_error: Option<String>,
     window: gpui::AnyWindowHandle,
     focus_handle: FocusHandle,
     /// 屏幕与对应的 `Nav` 订阅成对存放，弹栈/替换时自动注销，防止内存与事件泄漏。
@@ -67,27 +71,45 @@ pub struct AppShell {
 
 impl AppShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = cx.new(AppState::new);
+        let mut this = Self {
+            app: None,
+            init_error: None,
+            window: window.window_handle(),
+            focus_handle: cx.focus_handle(),
+            stack: Vec::new(),
+            last_auto_refresh: None,
+            _subscriptions: Vec::new(),
+        };
+        this.try_start(true, window, cx);
+        window.focus(&this.focus_handle, cx);
+        this
+    }
+
+    fn try_start(&mut self, initial_boot: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let runtime = match RuntimeHandle::new() {
+            Ok(runtime) => runtime,
+            Err(e) => {
+                log::error!("启动网络线程失败：{e}");
+                self.init_error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let app = cx.new(|cx| AppState::new(runtime, cx));
         let warnings = app.update(cx, |state, _| state.take_startup_warnings());
         for msg in warnings {
             app.update(cx, |state, cx| state.toast(ToastLevel::Error, msg, cx));
         }
         platform::install_http_client(app.read(cx).runtime.clone(), cx);
         let observe_app = cx.observe(&app, |_, _, cx| cx.notify());
-        let focus_handle = cx.focus_handle();
         let peers = cx.new(|cx| PeersView::new(app.clone(), window, cx));
         let root_screen = Screen::Peers(peers);
         let root_sub = Self::subscribe_screen(&root_screen, window, cx);
-        let mut this = Self {
-            app,
-            window: window.window_handle(),
-            focus_handle,
-            stack: vec![(root_screen, root_sub)],
-            last_auto_refresh: None,
-            _subscriptions: vec![observe_app],
-        };
-        // 回到前台（iOS didBecomeActive / Android Resume 都会走到这里）时立即排空原生回调并刷新栈顶屏幕，
-        // 补齐后台或扫码期间的结果与变化；断线重连由会话流自己负责。
+        self.app = Some(app);
+        self.init_error = None;
+        self.stack = vec![(root_screen, root_sub)];
+        self._subscriptions = vec![observe_app];
+        // 回到前台（iOS didBecomeActive / Android Resume 都会走到这里）时立即排空原生回调并刷新栈顶屏幕。
         let observe_visibility =
             cx.observe_window_visibility(window, |this, visible, window, cx| {
                 if visible == WindowVisibility::Visible {
@@ -95,18 +117,18 @@ impl AppShell {
                     this.refresh_top(cx);
                 }
             });
-        this._subscriptions.push(observe_visibility);
-        this.poll_native_events(cx);
+        self._subscriptions.push(observe_visibility);
+        self.poll_native_events(cx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        seed::apply_seed(&mut this, window, cx);
+        seed::apply_seed(self, window, cx);
         // 启动时带来的外部深链：仅预填地址，不自动探测，防止恶意网页借机发起请求或携带已存口令（M1）。
-        if let Some(link) = platform::init_deep_links()
+        if initial_boot
+            && let Some(link) = platform::init_deep_links()
             && let Some(prefill) = platform::parse_deep_link(&link)
         {
-            this.open_deep_link(prefill, false, window, cx);
+            self.open_deep_link(prefill, false, window, cx);
         }
-        window.focus(&this.focus_handle, cx);
-        this
+        cx.notify();
     }
 
     fn open_deep_link(
@@ -116,6 +138,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.app.is_none() {
+            return;
+        }
         let route = Route::AddPeer {
             prefill: Some(prefill),
             auto_probe,
@@ -134,21 +159,25 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(app) = self.app.clone() else {
+            return;
+        };
         match result {
             ScanResult::Code(raw) => match platform::parse_scanned_pairing(&raw) {
                 Ok(link) => self.open_deep_link(link, true, window, cx),
-                Err(msg) => self
-                    .app
-                    .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx)),
+                Err(msg) => app.update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx)),
             },
-            ScanResult::Error(msg) => self
-                .app
-                .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx)),
+            ScanResult::Error(msg) => {
+                app.update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx))
+            }
             ScanResult::Cancelled => {}
         }
     }
 
     fn drain_native_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app.is_none() {
+            return;
+        }
         while let Some(link) =
             platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link))
         {
@@ -242,13 +271,17 @@ impl AppShell {
                 self.push(route, window, cx);
             }
             Nav::Toast { level, message } => {
-                self.app.update(cx, |app, cx| app.toast(level, message, cx));
+                if let Some(app) = &self.app {
+                    app.update(cx, |app, cx| app.toast(level, message, cx));
+                }
             }
         }
     }
 
     fn push(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
+        let Some(app) = self.app.clone() else {
+            return;
+        };
         let screen = match &route {
             Route::AddPeer {
                 prefill,
@@ -343,7 +376,7 @@ impl AppShell {
         match self.stack.last() {
             Some((Screen::Chat(chat), _)) => {
                 self.last_auto_refresh = Some(now);
-                chat.update(cx, |chat, cx| chat.refresh(cx));
+                chat.update(cx, |chat, cx| chat.refresh(false, cx));
             }
             Some((Screen::PeerDetail(detail), _)) => {
                 self.last_auto_refresh = Some(now);
@@ -358,12 +391,43 @@ impl Render for AppShell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (safe_top, safe_bottom) = platform::safe_area();
         let p = theme::palette();
-        let (title, own_header) = self
-            .stack
-            .last()
-            .map(|(screen, _)| (screen.title(), screen.uses_own_header()))
-            .unwrap_or_default();
+        let init_error = self.init_error.clone();
+        let (title, own_header) = if init_error.is_some() {
+            ("ZhuYe Mobile", false)
+        } else {
+            self.stack
+                .last()
+                .map(|(screen, _)| (screen.title(), screen.uses_own_header()))
+                .unwrap_or_default()
+        };
         let can_back = self.stack.len() > 1;
+        let body = match init_error {
+            Some(err) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_6()
+                .child(crate::ui::error_box(
+                    format!("网络运行时启动失败：{err}"),
+                    cx,
+                ))
+                .child(
+                    Button::new("shell-retry-init")
+                        .primary()
+                        .label("重试启动")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.try_start(false, window, cx)),
+                        ),
+                ),
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .children(self.stack.last().map(|(screen, _)| screen.view())),
+        };
         div()
             .id("app-shell")
             .track_focus(&self.focus_handle)
@@ -413,16 +477,15 @@ impl Render for AppShell {
                         ),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .children(self.stack.last().map(|(screen, _)| screen.view())),
-            )
+            .child(body)
             .when(safe_bottom > 0.0, |d| {
                 d.child(div().w_full().flex_none().h(px(safe_bottom)).bg(p.bg))
             })
-            .child(toast::render_toasts(&self.app, safe_bottom, cx))
+            .children(
+                self.app
+                    .as_ref()
+                    .map(|app| toast::render_toasts(app, safe_bottom, cx)),
+            )
     }
 }
 

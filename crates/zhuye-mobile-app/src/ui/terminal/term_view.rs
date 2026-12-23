@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 use gpui::{Context, Entity, EventEmitter, ScrollEvent, Subscription, Task, Window, prelude::*};
 use gpui_kit::component::input::{InputEvent, InputState};
+use zhuye_mobile_core::protocol::StatusInfo;
 use zhuye_mobile_core::ws::{PtyEvent, PtySender, PtyStream};
 
 use super::input_bar::Key;
 use super::vt::{Size, Vt};
 use crate::platform;
-use crate::state::{AppState, Nav, ToastLevel};
+use crate::state::{AppState, Nav, ToastLevel, spawn_io};
 use crate::theme::{
     TERM_FONT_DEFAULT_DESKTOP, TERM_FONT_DEFAULT_MOBILE, TERM_FONT_MAX, TERM_FONT_MIN,
 };
@@ -89,7 +90,7 @@ impl TerminalView {
             last_alt_screen: false,
             _subscriptions: vec![subscription],
         };
-        this.connect(cx);
+        this.connect(false, cx);
         this
     }
 
@@ -128,18 +129,73 @@ impl TerminalView {
         platform::show_keyboard();
     }
 
-    /// 开一条新的终端流（首次进入与断线后重连都走这里）。
-    fn connect(&mut self, cx: &mut Context<Self>) {
+    /// 开一条新的终端流（首次进入先确认 `/status`，断线后重连时重新探测权限）。
+    fn connect(&mut self, force_status: bool, cx: &mut Context<Self>) {
         let client = match self.app.read(cx).client(&self.peer_id) {
             Ok(client) => Arc::new(client),
             Err(e) => {
-                self.link = Link::Closed(e.to_string());
+                self.close(Link::Closed(e.to_string()));
+                cx.notify();
                 return;
             }
         };
         self.conn_gen = self.conn_gen.wrapping_add(1);
         let generation = self.conn_gen;
         self.link = Link::Connecting;
+        let cached = self.app.read(cx).status(&self.peer_id).cloned();
+        if force_status || cached.is_none() {
+            let peer_id = self.peer_id.clone();
+            let runtime = self.app.read(cx).runtime.clone();
+            let status_client = client.clone();
+            spawn_io(
+                cx,
+                &runtime,
+                async move { status_client.status().await },
+                move |this, result, cx| {
+                    if this.conn_gen != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(status) => {
+                            this.app.update(cx, |app, cx| {
+                                app.note_status(&peer_id, status.clone(), cx)
+                            });
+                            this.connect_with_status(generation, client, &status, cx);
+                        }
+                        Err(e) => {
+                            this.vt.borrow_mut().feed(&format!("\r\n[错误] {e}\r\n"));
+                            this.close(Link::Closed(e.to_string()));
+                            cx.notify();
+                        }
+                    }
+                },
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(status) = cached {
+            self.connect_with_status(generation, client, &status, cx);
+        }
+    }
+
+    fn connect_with_status(
+        &mut self,
+        generation: u64,
+        client: Arc<zhuye_mobile_core::PeerClient>,
+        status: &StatusInfo,
+        cx: &mut Context<Self>,
+    ) {
+        if !status.share_workspaces || !status.allow_remote_write {
+            let msg = if !status.share_workspaces {
+                "桌面端已关闭工作区共享，无法打开远程终端"
+            } else {
+                "桌面端未开启远程终端（需同时启用工作区共享与远程写入）"
+            };
+            self.vt.borrow_mut().feed(&format!("\r\n[提示] {msg}\r\n"));
+            self.close(Link::Closed(msg.into()));
+            cx.notify();
+            return;
+        }
         // 使用当前 VT 尺寸（重连时已是手机适配后的行列数，而非固定 80×24）。
         let size = self.vt.borrow().size();
         let runtime = self.app.read(cx).runtime.clone();
@@ -315,7 +371,7 @@ impl TerminalView {
         self.vt.borrow_mut().reset();
         self.scroll_accum_y = 0.0;
         self.last_alt_screen = false;
-        self.connect(cx);
+        self.connect(true, cx);
     }
 }
 

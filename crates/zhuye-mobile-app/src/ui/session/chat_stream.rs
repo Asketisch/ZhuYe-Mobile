@@ -85,7 +85,7 @@ impl ChatView {
     fn open_after_status(&mut self, generation: u64, cx: &mut Context<Self>) {
         let need_initial_snapshot = self.session_id().is_some()
             && self.mobile_web
-            && (!self.ever_opened || self.model.items.is_empty());
+            && (!self.ever_opened || self.model.items.is_empty() || !self.snapshot_loaded);
         if need_initial_snapshot {
             let (Some(client), Some(session_id)) = (self.client.clone(), self.session_id()) else {
                 self.finish_open(generation, cx);
@@ -111,11 +111,16 @@ impl ChatView {
                     this.snapshot_loading = false;
                     match result {
                         Ok(snapshot) => {
+                            this.snapshot_loaded = true;
+                            this.snapshot_error = None;
                             let out = this.sync.finish_snapshot(&mut this.model, &snapshot);
                             this.clear_resolved(&out.resolved_ids);
                             this.reset_scroller(cx);
                         }
-                        Err(e) => this.show_error(&e, cx),
+                        Err(e) => {
+                            this.snapshot_error = Some(e.to_string());
+                            this.show_error(&e, cx);
+                        }
                     }
                     this.finish_open(generation, cx);
                     cx.notify();
@@ -176,7 +181,7 @@ impl ChatView {
                 self.link = Link::Open;
                 if reconnect && self.mobile_web {
                     // 断线期间的事件已经错过：缓冲新增量并重拉快照对齐。
-                    self.load_snapshot(cx);
+                    self.load_snapshot(false, cx);
                 }
             }
             StreamEvent::Event(ev) => self.apply_event(ev, cx),
@@ -244,7 +249,7 @@ impl ChatView {
     }
 
     /// 在流已连接时拉取快照对齐：拉取期间缓冲入站事件，落地后合并重放。
-    pub(super) fn load_snapshot(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_snapshot(&mut self, user_initiated: bool, cx: &mut Context<Self>) {
         let (Some(client), Some(session_id)) = (self.client.clone(), self.session_id()) else {
             return;
         };
@@ -273,6 +278,8 @@ impl ChatView {
                 this.snapshot_loading = false;
                 match result {
                     Ok(snapshot) => {
+                        this.snapshot_loaded = true;
+                        this.snapshot_error = None;
                         let out = this.sync.finish_snapshot(&mut this.model, &snapshot);
                         this.clear_resolved(&out.resolved_ids);
                         this.reset_scroller(cx);
@@ -283,7 +290,10 @@ impl ChatView {
                         if out.applied {
                             this.reset_scroller(cx);
                         }
-                        if !this.ever_opened {
+                        if !this.snapshot_loaded {
+                            this.snapshot_error = Some(e.to_string());
+                        }
+                        if user_initiated || !this.ever_opened {
                             this.show_error(&e, cx);
                         }
                     }
@@ -294,7 +304,7 @@ impl ChatView {
     }
 
     /// 回到前台 / 手动刷新：重拉快照；若状态未知或会话流已失败则重新打开。
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, user_initiated: bool, cx: &mut Context<Self>) {
         let app = self.app.clone();
         self.sync_capabilities(&app, cx);
         if (!self.status_known || matches!(self.link, Link::Failed(_))) && !self.target.readonly() {
@@ -303,7 +313,7 @@ impl ChatView {
             return;
         }
         if self.mobile_web {
-            self.load_snapshot(cx);
+            self.load_snapshot(user_initiated, cx);
         }
     }
 

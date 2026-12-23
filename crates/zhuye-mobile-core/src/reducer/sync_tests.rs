@@ -317,3 +317,136 @@ fn rollout_message_role_sanity() {
         }
     ));
 }
+
+fn count_user(model: &ChatModel, target: &str) -> usize {
+    model
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                ChatItem::Message {
+                    role: Role::User,
+                    text,
+                } if text == target
+            )
+        })
+        .count()
+}
+
+fn snap_with_users(users: &[&str], in_flight: Option<serde_json::Value>) -> SessionSnapshot {
+    SessionSnapshot {
+        session_id: "s-1".into(),
+        running: in_flight.is_some(),
+        records: users.iter().map(|t| user_record(t)).collect(),
+        in_flight_preview: in_flight,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn duplicate_short_phrase_not_yet_in_snapshot_is_preserved() {
+    let mut model = ChatModel::new();
+    let mut sync = SnapshotSync::new();
+    // 历史里已有一条「继续」。
+    let snap_1 = snap_with_users(&["继续"], None);
+    sync.finish_snapshot(&mut model, &snap_1);
+    assert_eq!(count_user(&model, "继续"), 1);
+
+    // 用户再次发送相同的「继续」，刷新拿到仍只有 1 条的旧快照。
+    sync.begin_snapshot();
+    sync.note_local_input(&mut model, "继续", false, "sub-2");
+    sync.finish_snapshot(&mut model, &snap_1);
+    assert_eq!(count_user(&model, "继续"), 2, "尚未入快照的第 2 条不应丢失");
+
+    // 随后服务端回显 sub-2，应被 submission_id 去重而非变成 3 条。
+    sync.on_event(
+        &mut model,
+        ev(
+            1,
+            EventMsg::Custom(CustomEvent {
+                kind: "zhuye.remote_user_input".into(),
+                payload: serde_json::json!({
+                    "submission_id": "sub-2",
+                    "text": "继续",
+                    "is_steer": false,
+                }),
+            }),
+        ),
+    );
+    assert_eq!(count_user(&model, "继续"), 2);
+
+    // 快照收录第 2 条后不再重复保留乐观气泡。
+    let snap_2 = snap_with_users(&["继续", "继续"], None);
+    sync.begin_snapshot();
+    sync.finish_snapshot(&mut model, &snap_2);
+    assert_eq!(count_user(&model, "继续"), 2);
+}
+
+#[test]
+fn two_rapid_duplicate_sends_reconcile_gradually() {
+    let mut model = ChatModel::new();
+    let mut sync = SnapshotSync::new();
+    sync.begin_snapshot();
+    sync.note_local_input(&mut model, "好的", false, "sub-1");
+    sync.note_local_input(&mut model, "好的", false, "sub-2");
+
+    sync.finish_snapshot(&mut model, &snap_with_users(&[], None));
+    assert_eq!(count_user(&model, "好的"), 2);
+
+    sync.begin_snapshot();
+    sync.finish_snapshot(&mut model, &snap_with_users(&["好的"], None));
+    assert_eq!(count_user(&model, "好的"), 2);
+
+    sync.begin_snapshot();
+    sync.finish_snapshot(&mut model, &snap_with_users(&["好的", "好的"], None));
+    assert_eq!(count_user(&model, "好的"), 2);
+}
+
+#[test]
+fn in_flight_user_text_without_assistant_work_keeps_local_bubble() {
+    let mut model = ChatModel::new();
+    let mut sync = SnapshotSync::new();
+    sync.begin_snapshot();
+    sync.note_local_input(&mut model, "刚发出的问题", false, "sub-3");
+
+    // `apply_in_flight` 在无助手输出 / 工具调用时不会渲染 `user_text`，不应因此误删本地气泡。
+    let snap = snap_with_users(
+        &[],
+        Some(serde_json::json!({
+            "user_text": "刚发出的问题",
+            "thinking_text": "",
+            "assistant_text": "",
+            "tool_calls": [],
+        })),
+    );
+    sync.finish_snapshot(&mut model, &snap);
+    assert_eq!(count_user(&model, "刚发出的问题"), 1);
+}
+
+#[test]
+fn buffered_echo_for_duplicate_send_does_not_drop_or_duplicate() {
+    let mut model = ChatModel::new();
+    let mut sync = SnapshotSync::new();
+    let snap_1 = snap_with_users(&["继续"], None);
+    sync.finish_snapshot(&mut model, &snap_1);
+
+    sync.begin_snapshot();
+    sync.note_local_input(&mut model, "继续", false, "sub-4");
+    sync.on_event(
+        &mut model,
+        ev(
+            2,
+            EventMsg::Custom(CustomEvent {
+                kind: "zhuye.remote_user_input".into(),
+                payload: serde_json::json!({
+                    "submission_id": "sub-4",
+                    "text": "继续",
+                    "is_steer": false,
+                }),
+            }),
+        ),
+    );
+    sync.finish_snapshot(&mut model, &snap_1);
+    assert_eq!(count_user(&model, "继续"), 2);
+}

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
 };
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use zhuye_mobile_core::{
@@ -80,6 +82,10 @@ pub struct ChatView {
     pub(super) snapshot_seq: u64,
     pub(super) sync: SnapshotSync,
     pub(super) snapshot_loading: bool,
+    /// 是否已至少成功加载过一次快照；用于区分「历史未加载」与「后续静默刷新失败」。
+    pub(super) snapshot_loaded: bool,
+    /// 首开快照失败原因，供空态与顶部警告条持久展示并允许重试（N2）。
+    pub(super) snapshot_error: Option<String>,
     /// 会话流代际号：重新打开连接时递增，忽略旧任务事件。
     pub(super) stream_gen: u64,
     _subscriptions: Vec<Subscription>,
@@ -144,6 +150,8 @@ impl ChatView {
             snapshot_seq: 0,
             sync: SnapshotSync::new(),
             snapshot_loading: false,
+            snapshot_loaded: false,
+            snapshot_error: None,
             stream_gen: 0,
             _subscriptions: vec![subscription, observe_app],
         };
@@ -265,21 +273,49 @@ impl Render for ChatView {
         .flex_1()
         .min_h_0();
         let content: AnyElement = if self.model.items.is_empty() {
-            let text = if self.snapshot_loading {
-                "正在加载会话…"
-            } else if matches!(self.target, ChatTarget::New { .. }) {
-                "发送第一条消息开始新会话"
+            if self.snapshot_loading {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::empty_hint("正在加载会话…", cx))
+                    .into_any_element()
+            } else if let Some(err) = self.snapshot_error.clone() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .px_6()
+                    .child(crate::ui::error_box(format!("历史未加载：{err}"), cx))
+                    .child(
+                        Button::new("chat-retry-snapshot")
+                            .primary()
+                            .small()
+                            .label("重试加载")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
+                    )
+                    .into_any_element()
             } else {
-                "暂无消息"
-            };
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::ui::empty_hint(text, cx))
-                .into_any_element()
+                let text = if matches!(self.target, ChatTarget::New { .. }) {
+                    "发送第一条消息开始新会话"
+                } else {
+                    "暂无消息"
+                };
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::empty_hint(text, cx))
+                    .into_any_element()
+            }
         } else {
             list.into_any_element()
         };

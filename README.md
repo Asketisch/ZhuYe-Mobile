@@ -200,10 +200,10 @@ scripts/check.sh                       # cargo fmt --check + clippy（--workspac
 cargo test -p zhuye-mobile-core        # 核心 crate 零 GUI，可在 Linux/macOS 直接单测
 ```
 
-- **CI（`.github/workflows/ci.yml`）**：日常推送 `main`（忽略纯文档改动）、PR 或手动派发仅跑轻量检查（`fmt`、XML/Plist 与三处版本号/500 行检查、`zhuye-mobile-core` clippy + 单测），不占用耗时双端打包资源。
+- **CI（`.github/workflows/ci.yml`）**：推送 `main`（忽略纯文档改动）、PR 或手动派发时跑静态检查、`zhuye-mobile-core` clippy + 单测，以及 macOS 上的 `zhuye-mobile-app` clippy + 单测（不占用耗时双端打包资源）。
 - **发版前预检与正式发版（`.github/workflows/release.yml`）**：
   - 手动在 Actions 页运行 `release`（`workflow_dispatch`）执行完整预检：前置门禁 → Android arm64 Release APK（含签名校验、Gradle 缓存与镜像防 429）+ macOS 全工作区 `scripts/check.sh` 与 iOS 真机静态库 / 模拟器 Release `.app` → 校验产物并输出 `SHA256SUMS.txt` 与预演摘要（不创建 Release）。
-  - 确认无误后推送 `git tag v<版本> && git push origin v<版本>` 自动执行同套门禁、校验 tag 与版本号一致并创建 GitHub Release。Android 配齐 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` Secrets 时使用正式签名，未配置时回退 debug keystore 签名（可直接安装；跨签名覆盖升级前需先卸载旧包）。
+  - 确认无误后推送 `git tag v<版本> && git push origin v<版本>` 自动执行同套门禁、校验 tag 与版本号一致并创建 GitHub Release。Android 推送 `v*` tag 发版**必须**配齐 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` Secrets 走正式签名（缺失会直接失败）；仅手动预检与本地未配置时回退 debug keystore 签名（可直接安装；跨签名覆盖升级前需先卸载旧包）。
 
 ---
 
@@ -223,7 +223,7 @@ cargo test -p zhuye-mobile-core        # 核心 crate 零 GUI，可在 Linux/mac
 - 不实现 PWA 的语音输入与浏览器端二维码分享。
 - 桌面端默认不开启「二维码包含 Token」；若桌面端使用需要口令的信任模式，请开启后再扫码或手动补填一次（重扫无 token 二维码时本机已保存口令会自动保留）。
 - iOS 进入后台会挂起进程并断开 WebSocket，回到前台自动重连并重拉快照。
-- 未做 AAB、iOS 发布签名、生物锁、待审批推送通知与英文界面；Android Release 未配置正式 Secrets 时回退 debug keystore 签名。
+- 未做 AAB、iOS 发布签名、生物锁、待审批推送通知与英文界面；Android `v*` tag 发版要求配置正式签名 Secrets，仅手动预检与本地未配置时回退 debug keystore 签名。
 - 真机 arm64 为主要目标；Android 模拟器受 `gpui-mobile` 已知限制（Vulkan→GLES 回退、Activity 重建 panic，清单已通过 `configChanges` 规避重建）。
 
 ---

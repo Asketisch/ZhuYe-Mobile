@@ -1,4 +1,4 @@
-# 烛夜移动端日常轻量 CI：仅在推送 main（忽略纯文档改动）、PR 或手动派发时跑快速检查。
+# 烛夜移动端日常 CI：推送 main（忽略纯文档改动）、PR 或手动派发时跑静态检查、core 与 macOS app 检查。
 # 完整双端（Android Release APK + iOS 模拟器/真机静态库 + 全工作区 lint/test）预检与发版见 release.yml。
 
 name: CI
@@ -102,9 +102,8 @@ jobs:
       - name: Test (zhuye-mobile-core)
         run: cargo test --locked -p zhuye-mobile-core
 
-  app-pr:
-    name: App clippy & unit tests (PR)
-    if: github.event_name == 'pull_request'
+  app:
+    name: App clippy & unit tests
     needs: [fmt]
     runs-on: macos-latest
     steps:
@@ -115,9 +114,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-app-pr
+          prefix-key: v1-app
           shared-key: macos-arm64
-          save-if: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Clippy & test (zhuye-mobile-app)
         run: scripts/check.sh --no-fmt

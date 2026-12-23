@@ -118,3 +118,50 @@ async fn session_stream_reconnects_when_event_channel_saturates() {
     }
     assert!(saw_event);
 }
+
+#[tokio::test]
+async fn pty_rejects_oversized_ws_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let oversized = "x".repeat(super::util::PTY_WS_MAX_MESSAGE_BYTES + 1024);
+        let _ = ws.send(Message::Text(oversized.into())).await;
+    });
+    let rt = RuntimeHandle::new().unwrap();
+    let mut pty = PtyStream::connect(&rt, client(&base), "/w", 80, 24);
+    assert_eq!(
+        tokio::time::timeout(WAIT, pty.recv()).await.unwrap(),
+        Some(PtyEvent::Opened)
+    );
+    let err = tokio::time::timeout(WAIT, pty.recv()).await.unwrap();
+    assert!(matches!(err, Some(PtyEvent::Error(_))), "got {err:?}");
+    assert_eq!(
+        tokio::time::timeout(WAIT, pty.recv()).await.unwrap(),
+        Some(PtyEvent::Closed)
+    );
+}
+
+#[tokio::test]
+async fn session_stream_closes_and_reconnects_on_oversized_ws_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let oversized = "y".repeat(super::util::SESSION_WS_MAX_MESSAGE_BYTES + 1024);
+        let _ = ws.send(Message::Text(oversized.into())).await;
+    });
+    let rt = RuntimeHandle::new().unwrap();
+    let mut stream = SessionStream::connect(&rt, client(&base), SessionTarget::default());
+    assert!(matches!(
+        tokio::time::timeout(WAIT, stream.recv()).await.unwrap(),
+        Some(StreamEvent::Opened)
+    ));
+    let next = tokio::time::timeout(WAIT, stream.recv()).await.unwrap();
+    assert!(
+        matches!(next, Some(StreamEvent::Closed { .. })),
+        "got {next:?}"
+    );
+}

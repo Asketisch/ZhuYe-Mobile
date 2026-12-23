@@ -40,9 +40,11 @@ impl AppShell {
             match decide_file_back(saving, dirty) {
                 FileBackAction::Allow => self.pop(window, cx),
                 FileBackAction::BlockSaving => {
-                    self.app.update(cx, |app, cx| {
-                        app.toast(ToastLevel::Info, "正在保存，请稍候…", cx)
-                    });
+                    if let Some(app) = &self.app {
+                        app.update(cx, |app, cx| {
+                            app.toast(ToastLevel::Info, "正在保存，请稍候…", cx)
+                        });
+                    }
                 }
                 FileBackAction::ConfirmDiscard => {
                     let shell = cx.weak_entity();
