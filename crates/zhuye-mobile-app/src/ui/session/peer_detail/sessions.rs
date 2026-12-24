@@ -7,8 +7,8 @@ use gpui_kit::component::{Disableable, Icon, IconName, Sizable, StyledExt};
 use crate::state::{ChatTarget, Nav, Route};
 use crate::theme;
 use crate::ui::{
-    empty_hint, grouped_card, hairline_divider, keyed, loading_row, pill, relative_time,
-    slot_label, status_dot, thread_id_text,
+    empty_hint, grouped_card, hairline_divider, keyed, pill, relative_time, slot_label,
+    thread_id_text,
 };
 
 use super::{Loaded, PeerDetailView};
@@ -85,7 +85,7 @@ impl PeerDetailView {
 
     pub(super) fn history_list(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.history_loading && self.history.is_empty() {
-            return loading_row("正在读取历史会话…", cx);
+            return crate::ui::motion::skeleton_card(3);
         }
         if self.history.is_empty() {
             return empty_hint("这个工作区还没有历史会话", cx);
@@ -189,7 +189,10 @@ fn session_row(
         .cursor_pointer()
         .hover(|style| style.bg(p.surface_2))
         .on_click(cx.listener(on_click))
-        .when_some(dot, |d, color| d.child(status_dot(color, 7.0)))
+        .when_some(dot, |d, color| {
+            let active = color == p.ok || color == p.warn;
+            d.child(crate::ui::motion::pulse_status_dot(color, 7.0, active))
+        })
         .child(
             div()
                 .flex_1()

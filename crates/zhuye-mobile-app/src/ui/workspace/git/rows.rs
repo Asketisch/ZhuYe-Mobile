@@ -153,6 +153,14 @@ pub(super) fn entry_row(
                                 .truncate()
                                 .child(title),
                         )
+                        .when(entry.added > 0 || entry.removed > 0, |d| {
+                            d.child(crate::ui::motion::diff_ratio_bar(
+                                entry.added as u64,
+                                entry.removed as u64,
+                                32.0,
+                                4.0,
+                            ))
+                        })
                         .when(entry.added > 0, |d| {
                             d.child(
                                 div()

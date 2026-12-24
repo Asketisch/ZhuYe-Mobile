@@ -9,7 +9,7 @@ use zhuye_mobile_core::reducer::{ChatItem, Role, ToolState};
 
 use super::chat_view::ChatView;
 use crate::theme::{self, BUBBLE_RADIUS, PAGE_PAD_X};
-use crate::ui::{code_surface, error_box, status_dot};
+use crate::ui::{code_surface, error_box};
 
 /// 工具参数 / 输出最多显示的字符数，避免超长输出拖慢渲染。
 const CLIP_CHARS: usize = 4000;
@@ -158,6 +158,9 @@ impl ChatView {
                         .xsmall()
                         .text_color(p.fg_4),
                     )
+                    .child(crate::ui::motion::pixel_twinkle_mark(
+                        2.2, 1.0, p.accent, false,
+                    ))
                     .child("思考过程"),
             )
             .when(expanded, |d| {
@@ -254,7 +257,16 @@ impl ChatView {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.toggle_expanded(ix, cx)),
                             )
-                            .child(status_dot(dot_color, 7.0))
+                            .child(crate::ui::motion::pulse_status_dot(
+                                dot_color,
+                                7.0,
+                                matches!(state, ToolState::Running),
+                            ))
+                            .when(matches!(state, ToolState::Running), |r| {
+                                r.child(crate::ui::motion::pixel_twinkle_mark(
+                                    2.0, 0.9, p.accent, true,
+                                ))
+                            })
                             .child(
                                 div()
                                     .flex_1()

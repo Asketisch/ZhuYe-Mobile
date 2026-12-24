@@ -57,19 +57,42 @@ pub(super) fn title_row(text: &str, accent: Hsla) -> AnyElement {
     let p = theme::palette();
     div()
         .flex()
-        .items_start()
-        .gap_2()
+        .items_center()
+        .gap(px(10.0))
         .text_sm()
         .font_semibold()
         .text_color(p.fg)
         .child(
-            Icon::new(IconName::TriangleAlert)
-                .small()
+            div()
+                .w(px(30.0))
+                .h(px(30.0))
                 .flex_none()
-                .text_color(accent),
+                .rounded(px(9.0))
+                .bg(accent.opacity(0.14))
+                .border_1()
+                .border_color(accent.opacity(0.32))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .flex_none()
+                        .text_color(accent),
+                ),
         )
         .child(div().flex_1().min_w_0().child(text.to_owned()))
         .into_any_element()
+}
+
+/// 按审批风险等级返回中文标签与语义色（复刻 affectUI Pro Approval Card 风险胶囊）。
+pub(super) fn risk_badge(risk: zhuye_protocol::RiskLevel) -> (&'static str, Hsla) {
+    let p = theme::palette();
+    match risk {
+        zhuye_protocol::RiskLevel::Low => ("低风险", p.ok),
+        zhuye_protocol::RiskLevel::Medium => ("中风险", p.warn),
+        zhuye_protocol::RiskLevel::High => ("高风险", p.danger),
+    }
 }
 
 /// 可滚动的等宽详情块（工具参数、决策预览等）。

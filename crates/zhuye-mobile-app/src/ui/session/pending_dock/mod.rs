@@ -170,14 +170,18 @@ impl ChatView {
                 detail,
                 risk,
             } => {
-                body.push(title_row(title, accent));
-                if *risk != RiskLevel::Low {
-                    let (label, color) = match risk {
-                        RiskLevel::High => ("高风险", p.danger),
-                        _ => ("中风险", p.warn),
-                    };
-                    body.push(div().flex().child(pill(label, color)).into_any_element());
-                }
+                let (risk_label, risk_color) = parts::risk_badge(*risk);
+                body.push(title_row(title, risk_color));
+                body.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(pill(risk_label, risk_color))
+                        .when(*hook, |r| r.child(pill("Hook", p.fg_3)))
+                        .into_any_element(),
+                );
                 body.push(scroll_block(keyed("approval-detail", id), detail, cx));
                 if can_act {
                     if let Some(input) = self.deny_inputs.get(id) {

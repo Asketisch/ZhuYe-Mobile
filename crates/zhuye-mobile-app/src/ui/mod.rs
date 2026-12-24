@@ -6,6 +6,7 @@
 //! - [`workspace`]：文件、搜索、Git；
 //! - [`terminal`]：远程终端。
 
+pub mod motion;
 pub mod peers;
 pub mod session;
 pub mod shell;

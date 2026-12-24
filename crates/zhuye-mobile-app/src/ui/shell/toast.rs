@@ -34,24 +34,44 @@ fn toast_view(toast: &Toast) -> AnyElement {
     };
     div()
         .max_w_full()
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .gap_2()
-        .px(px(14.0))
-        .py(px(10.0))
+        .items_stretch()
         .rounded(px(14.0))
         .border_1()
-        .border_color(p.line)
+        .border_color(color.opacity(0.36))
         .bg(p.surface_2)
         .text_color(p.fg)
         .shadow_md()
-        .child(Icon::new(icon).small().flex_none().text_color(color))
+        .child(div().w(px(3.0)).flex_none().bg(color))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_sm()
-                .child(toast.message.clone()),
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .child(
+                    div()
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_none()
+                        .rounded(px(7.0))
+                        .bg(color.opacity(0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).xsmall().flex_none().text_color(color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .child(toast.message.clone()),
+                ),
         )
         .into_any_element()
 }

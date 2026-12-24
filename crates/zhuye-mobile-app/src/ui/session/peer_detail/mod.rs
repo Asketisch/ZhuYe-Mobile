@@ -18,7 +18,7 @@ use zhuye_mobile_core::{
 use zhuye_protocol::SessionInfo;
 
 use crate::state::{AppState, Nav, Route, ToastLevel, spawn_io};
-use crate::ui::{error_box, loading_row, page, section_title};
+use crate::ui::{error_box, page, section_title};
 
 /// 历史会话最多拉取条数（与 PWA 的 `limit=30` 相近）。
 const HISTORY_LIMIT: usize = 50;
@@ -350,7 +350,7 @@ impl Render for PeerDetailView {
             );
         }
         if self.loading && self.loaded.is_none() {
-            page = page.child(loading_row("正在连接桌面端…", cx));
+            page = page.child(crate::ui::motion::skeleton_card(3));
         }
         let Some(loaded) = self.loaded.clone() else {
             return page;
