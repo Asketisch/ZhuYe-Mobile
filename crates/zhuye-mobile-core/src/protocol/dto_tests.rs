@@ -122,3 +122,11 @@ fn snapshot_parses_records_truncated_flag() {
     .unwrap();
     assert!(s.records_truncated);
 }
+
+#[test]
+fn status_and_bootstrap_default_permissions_to_false() {
+    let s: StatusInfo = serde_json::from_value(json!({"status": "ok"})).unwrap();
+    assert!(!s.share_workspaces && !s.allow_remote_write);
+    let b: BootstrapInfo = serde_json::from_value(json!({"host_name": "mac"})).unwrap();
+    assert!(!b.share_workspaces && !b.allow_remote_write);
+}

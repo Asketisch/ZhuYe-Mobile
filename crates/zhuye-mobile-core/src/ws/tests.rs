@@ -414,10 +414,10 @@ async fn http_errors_follow_sidecar_status_codes() {
     assert!(matches!(err, MobileError::Http { status: 401, .. }));
     assert!(err.to_string().contains("访问口令"), "{err}");
     let ok = client.status().await.unwrap();
-    // 空对象按 serde 字段默认值补齐（`ready` / `share_workspaces` / `allow_remote_write` 为 true）。
+    // 空对象按 serde 字段默认值补齐（权限字段 fail-closed：`share_workspaces` / `allow_remote_write` 为 false）。
     let expected: StatusInfo = serde_json::from_str("{}").unwrap();
     assert_eq!(ok, expected);
-    assert!(ok.ready && ok.share_workspaces && ok.allow_remote_write);
+    assert!(ok.ready && !ok.share_workspaces && !ok.allow_remote_write);
 }
 
 #[tokio::test]

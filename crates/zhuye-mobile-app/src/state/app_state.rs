@@ -153,11 +153,11 @@ impl AppState {
         self.status.contains_key(peer_id)
     }
 
-    /// 桌面端是否允许远程写入。未知状态按只读处理（M2 fail-closed），由各页自动补拉 `/status`。
+    /// 桌面端是否允许远程写入。同时要求工作区共享与远程写入均开启；未知状态按只读处理（fail-closed）。
     pub fn can_write(&self, peer_id: &str) -> bool {
         self.status
             .get(peer_id)
-            .is_some_and(|s| s.allow_remote_write)
+            .is_some_and(|s| s.share_workspaces && s.allow_remote_write)
     }
 
     /// 桌面端是否开启了移动端 Web 控制端点（`/mobile/api/*`）。未知状态先按 false，待 `/status` 返回后启用。

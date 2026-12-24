@@ -153,6 +153,12 @@ impl PendingCard {
     /// 由快照里的挂起项重建卡片（`payload` 与对应实时事件的字段同构）。
     pub fn from_snapshot(p: &PendingInteraction) -> Self {
         let payload = &p.payload;
+        let parse_risk = || {
+            payload
+                .get("risk")
+                .and_then(|v| serde_json::from_value::<RiskLevel>(v.clone()).ok())
+                .unwrap_or_default()
+        };
         let kind = match &p.kind {
             zhuye_protocol::InteractionKind::Tool { tool_name } => PendingKind::Approval {
                 hook: false,
@@ -161,7 +167,7 @@ impl PendingCard {
                     .get("args")
                     .map(super::pretty_json)
                     .unwrap_or_else(|| super::pretty_json(payload)),
-                risk: RiskLevel::default(),
+                risk: parse_risk(),
             },
             zhuye_protocol::InteractionKind::Hook { hook_name } => PendingKind::Approval {
                 hook: true,
@@ -169,7 +175,7 @@ impl PendingCard {
                 detail: str_field(payload, "decision_preview")
                     .map(str::to_owned)
                     .unwrap_or_else(|| super::pretty_json(payload)),
-                risk: RiskLevel::default(),
+                risk: parse_risk(),
             },
             zhuye_protocol::InteractionKind::Plan { plan_id } => PendingKind::Plan {
                 plan_id: plan_id.clone(),

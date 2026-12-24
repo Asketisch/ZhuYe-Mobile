@@ -63,9 +63,9 @@ pub struct StatusInfo {
     pub active_agent: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub share_workspaces: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_remote_write: bool,
     /// 仅桌面版 Sidecar（v0.1.4+）带该字段；旧版缺省视为 false。
     #[serde(default)]
@@ -95,9 +95,9 @@ pub struct BootstrapInfo {
     pub version: String,
     #[serde(default)]
     pub submodule_version: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub share_workspaces: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_remote_write: bool,
     #[serde(default)]
     pub trust_mode: TailscaleTrustMode,

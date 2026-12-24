@@ -473,3 +473,69 @@ fn zhuye_protocol_types_snapshot() -> crate::protocol::SessionSnapshot {
     }))
     .unwrap()
 }
+
+#[test]
+fn snapshot_restores_approval_risk_level() {
+    use crate::reducer::pending::{PendingCard, PendingKind};
+    let tool_pending = zhuye_protocol::PendingInteraction {
+        request_id: "r-tool".into(),
+        kind: zhuye_protocol::InteractionKind::Tool {
+            tool_name: "bash".into(),
+        },
+        summary: "bash: rm -rf tmp".into(),
+        created_at_ms: 1,
+        expires_at_ms: None,
+        payload: serde_json::json!({
+            "tool_name": "bash",
+            "args": {"command": "rm -rf tmp"},
+            "risk": "high"
+        }),
+    };
+    let card = PendingCard::from_snapshot(&tool_pending);
+    assert!(matches!(
+        card.kind,
+        PendingKind::Approval {
+            hook: false,
+            risk: RiskLevel::High,
+            ..
+        }
+    ));
+
+    let hook_pending = zhuye_protocol::PendingInteraction {
+        request_id: "r-hook".into(),
+        kind: zhuye_protocol::InteractionKind::Hook {
+            hook_name: "guard".into(),
+        },
+        summary: "guard".into(),
+        created_at_ms: 2,
+        expires_at_ms: None,
+        payload: serde_json::json!({
+            "hook_name": "guard",
+            "decision_preview": "allow",
+            "risk": "medium"
+        }),
+    };
+    let card = PendingCard::from_snapshot(&hook_pending);
+    assert!(matches!(
+        card.kind,
+        PendingKind::Approval {
+            hook: true,
+            risk: RiskLevel::Medium,
+            ..
+        }
+    ));
+
+    // 旧版服务端未带 risk 字段时仍可安全反序列化回落默认值。
+    let legacy = zhuye_protocol::PendingInteraction {
+        payload: serde_json::json!({"tool_name": "read", "args": {}}),
+        ..tool_pending
+    };
+    let card = PendingCard::from_snapshot(&legacy);
+    assert!(matches!(
+        card.kind,
+        PendingKind::Approval {
+            risk,
+            ..
+        } if risk == RiskLevel::default()
+    ));
+}
