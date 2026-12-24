@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use zhuye_protocol::{Event, EventMsg, Submission, WireEvent, WireEventMsg};
 
-use super::util::describe_ws_error_with_status;
-use crate::error::{MobileError, translate_server_message};
+use super::util::{describe_ws_error_with_status, parse_open_rejection};
+use crate::error::MobileError;
 use crate::http::PeerClient;
 use crate::runtime::RuntimeHandle;
 
@@ -30,8 +30,6 @@ const HEALTHY_OPEN_DURATION: Duration = Duration::from_secs(3);
 /// 重连退避：800ms · 2ⁿ，上限 10s（与 PWA 一致）。
 const BACKOFF_BASE_MS: u64 = 800;
 const BACKOFF_MAX_MS: u64 = 10_000;
-/// 桌面端打开阶段失败的错误码（上游 `ws_bridge.rs`）。
-const OPEN_FAILED_CODE: &str = "tailscale_ws_open_failed";
 /// 会话上行命令与断线排队上限。
 const CMD_CHANNEL_CAP: usize = 128;
 /// 会话下行事件队列上限；界面未及时消费时主动断开重连并借快照对齐。
@@ -383,9 +381,9 @@ async fn connect_once(
                     last_rx = Instant::now();
                     let txt = txt.as_str();
                     if first_frame
-                        && let Some(rejected) = open_rejection(txt)
+                        && let Some((code, message)) = parse_open_rejection(txt)
                     {
-                        return rejected;
+                        return Outcome::Failed { code, message };
                     }
                     first_frame = false;
                     let delivered = match serde_json::from_str::<WireEvent>(txt) {
@@ -480,27 +478,4 @@ fn bind_session_id(target: &mut SessionTarget, session_id: &str) {
     {
         target.session_id = Some(session_id.to_owned());
     }
-}
-
-/// 首帧若是打开阶段拒绝（`tailscale_ws_open_failed` 错误事件或 `{"error": …}`），返回终止结果。
-fn open_rejection(txt: &str) -> Option<Outcome> {
-    let v: Value = serde_json::from_str(txt).ok()?;
-    let msg = v.get("msg");
-    if msg.and_then(|m| m.get("type")).and_then(Value::as_str) == Some("error")
-        && msg.and_then(|m| m.get("code")).and_then(Value::as_str) == Some(OPEN_FAILED_CODE)
-    {
-        let raw = msg
-            .and_then(|m| m.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return Some(Outcome::Failed {
-            code: OPEN_FAILED_CODE.into(),
-            message: translate_server_message(raw),
-        });
-    }
-    let error = v.get("error").and_then(Value::as_str)?;
-    Some(Outcome::Failed {
-        code: "open_rejected".into(),
-        message: translate_server_message(error),
-    })
 }

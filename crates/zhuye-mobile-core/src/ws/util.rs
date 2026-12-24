@@ -65,6 +65,38 @@ pub(crate) fn redact_query_token(text: &str) -> String {
     out
 }
 
+/// 桌面端会话流打开阶段失败的错误码（上游 `ws_bridge.rs`）。
+pub(crate) const OPEN_FAILED_CODE: &str = "tailscale_ws_open_failed";
+
+/// 解析首帧打开阶段拒绝（`tailscale_ws_open_failed` 错误事件或 `{"error": …}`），返回 `(code, 中文提示)`。
+pub(crate) fn parse_open_rejection(txt: &str) -> Option<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(txt).ok()?;
+    let msg = v.get("msg");
+    if msg
+        .and_then(|m| m.get("type"))
+        .and_then(serde_json::Value::as_str)
+        == Some("error")
+        && msg
+            .and_then(|m| m.get("code"))
+            .and_then(serde_json::Value::as_str)
+            == Some(OPEN_FAILED_CODE)
+    {
+        let raw = msg
+            .and_then(|m| m.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        return Some((
+            OPEN_FAILED_CODE.into(),
+            crate::error::translate_server_message(raw),
+        ));
+    }
+    let error = v.get("error").and_then(serde_json::Value::as_str)?;
+    Some((
+        "open_rejected".into(),
+        crate::error::translate_server_message(error),
+    ))
+}
+
 /// 分块字节流的增量 UTF-8 解码：多字节字符跨块到达时不产生乱码，非法字节用替换符跳过不阻塞。
 #[derive(Debug, Default)]
 pub(crate) struct IncrementalUtf8 {
