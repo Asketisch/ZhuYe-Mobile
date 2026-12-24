@@ -539,3 +539,39 @@ fn snapshot_restores_approval_risk_level() {
         } if risk == RiskLevel::default()
     ));
 }
+
+#[test]
+fn snapshot_restores_mcp_elicitation_card() {
+    use crate::reducer::pending::{PendingCard, PendingKind};
+    let mcp_pending = zhuye_protocol::PendingInteraction {
+        request_id: "elicit-1".into(),
+        kind: zhuye_protocol::InteractionKind::McpElicitation {
+            server: "demo".into(),
+        },
+        summary: "请授权".into(),
+        created_at_ms: 3,
+        expires_at_ms: None,
+        payload: serde_json::json!({
+            "server": "demo",
+            "message": "请授权外部链接",
+            "kind": {"type": "link", "url": "https://example.com"}
+        }),
+    };
+    let card = PendingCard::from_snapshot(&mcp_pending);
+    assert!(matches!(
+        card.kind,
+        PendingKind::McpElicitation {
+            ref server,
+            ref message,
+            kind: zhuye_protocol::McpElicitationKind::Link { ref url },
+        } if server == "demo" && message == "请授权外部链接" && url == "https://example.com"
+    ));
+
+    // 缺少合法 kind 载荷时降级为 Opaque，不 panic。
+    let broken = zhuye_protocol::PendingInteraction {
+        payload: serde_json::json!({"server": "demo"}),
+        ..mcp_pending
+    };
+    let card = PendingCard::from_snapshot(&broken);
+    assert!(matches!(card.kind, PendingKind::Opaque { .. }));
+}

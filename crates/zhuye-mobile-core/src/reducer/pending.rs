@@ -1,7 +1,6 @@
 //! 挂起交互卡片：由实时事件或会话快照中的 `PendingInteraction` 构造。
 //!
-//! 对齐 PWA `renderPendingDock` 的五类卡片。快照里的 `PendingInteraction.kind` 没有 MCP 交互这一类，
-//! 因此它只会出现在实时事件中。
+//! 对齐 PWA `renderPendingDock` 的五类卡片，支持从实时事件与快照 `InteractionKind::McpElicitation` 完整重建。
 
 use serde_json::Value;
 use zhuye_protocol::{
@@ -198,6 +197,23 @@ impl PendingCard {
                     .unwrap_or(false),
                 placeholder: str_field(payload, "placeholder").map(str::to_owned),
             },
+            zhuye_protocol::InteractionKind::McpElicitation { server } => {
+                match payload
+                    .get("kind")
+                    .and_then(|v| serde_json::from_value::<McpElicitationKind>(v.clone()).ok())
+                {
+                    Some(kind) => PendingKind::McpElicitation {
+                        server: str_field(payload, "server").unwrap_or(server).to_string(),
+                        message: str_field(payload, "message")
+                            .unwrap_or(&p.summary)
+                            .to_string(),
+                        kind,
+                    },
+                    None => PendingKind::Opaque {
+                        summary: p.summary.clone(),
+                    },
+                }
+            }
         };
         Self::new(p.request_id.clone(), kind, p.summary.clone())
     }
