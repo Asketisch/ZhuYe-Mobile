@@ -2,6 +2,7 @@
 
 mod add_peer;
 mod add_peer_cards;
+mod add_peer_dialogs;
 mod peers_view;
 
 pub use add_peer::AddPeerView;

@@ -86,6 +86,8 @@ pub struct ChatView {
     pub(super) snapshot_loaded: bool,
     /// 首开快照失败原因，供空态与顶部警告条持久展示并允许重试（N2）。
     pub(super) snapshot_error: Option<String>,
+    /// 最近一次因事件流落后自动重拉快照的时间（用于 2 秒节流防风暴）。
+    pub(super) last_lag_reload: Option<std::time::Instant>,
     /// 会话流代际号：重新打开连接时递增，忽略旧任务事件。
     pub(super) stream_gen: u64,
     _subscriptions: Vec<Subscription>,
@@ -152,6 +154,7 @@ impl ChatView {
             snapshot_loading: false,
             snapshot_loaded: false,
             snapshot_error: None,
+            last_lag_reload: None,
             stream_gen: 0,
             _subscriptions: vec![subscription, observe_app],
         };

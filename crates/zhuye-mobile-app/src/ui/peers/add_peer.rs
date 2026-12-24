@@ -17,6 +17,7 @@ use zhuye_mobile_core::{
 };
 
 use super::add_peer_cards::{draft_box, field_row, report_box, scan_hero_card};
+use super::add_peer_dialogs::{probe_confirm_copy, save_confirm_copy};
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
 use crate::theme;
@@ -103,7 +104,7 @@ impl AddPeerView {
             && this
                 .draft
                 .as_ref()
-                .is_some_and(|d| !classify_endpoint(&d.base_url).is_plain_public())
+                .is_some_and(|d| !classify_endpoint(&d.base_url).is_plain_non_tailnet())
         {
             this.test_connection(cx);
         }
@@ -265,27 +266,26 @@ impl AddPeerView {
         let Some((draft, reused)) = self.effective_draft(cx) else {
             return;
         };
-        if !classify_endpoint(&draft.base_url).is_plain_public() {
+        let Some(copy) = probe_confirm_copy(classify_endpoint(&draft.base_url), reused) else {
             self.test_connection(cx);
             return;
-        }
-        let view = cx.weak_entity();
-        let detail = if reused {
-            "目标地址为公网明文 HTTP，继续探测将把本机已保存的访问口令明文发往该地址，确认继续吗？"
-        } else {
-            "目标地址为公网明文 HTTP，口令与会话内容可能被监听，确认继续探测吗？"
         };
+        let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
-            dialog.title("公网明文连接风险").child(detail).footer(
+            let ok = Button::new("probe-ok");
+            let ok = if copy.danger {
+                ok.danger()
+            } else {
+                ok.primary()
+            };
+            dialog.title(copy.title).child(copy.message).footer(
                 DialogFooter::new()
                     .child(DialogClose::new().child(Button::new("probe-cancel").label("取消")))
-                    .child(Button::new("probe-ok").danger().label("继续探测").on_click(
-                        move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| this.test_connection(cx));
-                            window.close_dialog(cx);
-                        },
-                    )),
+                    .child(ok.label(copy.ok_label).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.test_connection(cx));
+                        window.close_dialog(cx);
+                    })),
             )
         });
     }
@@ -294,43 +294,30 @@ impl AddPeerView {
         let Some(draft) = self.draft.clone() else {
             return;
         };
-        let is_public = classify_endpoint(&draft.base_url).is_plain_public();
-        let verified = matches!(self.report, Some(Ok(_)));
-        if !is_public && verified {
+        let probe = self
+            .report
+            .as_ref()
+            .map(|r| r.as_ref().map(|_| ()).map_err(|_| ()));
+        let Some(copy) = save_confirm_copy(classify_endpoint(&draft.base_url), probe) else {
             self.save(cx);
             return;
-        }
-        let (title, message, ok_label) = if is_public && !verified {
-            (
-                "公网明文且未验证连接",
-                "目标地址为公网明文 HTTP 且尚未验证连接成功，保存后口令与会话可能暴露。确定仍要保存吗？",
-                "仍要保存",
-            )
-        } else if is_public {
-            (
-                "公网明文连接风险",
-                "目标地址为公网明文 HTTP，口令与会话内容可能被监听。建议走 Tailscale 或 HTTPS，确定仍要保存吗？",
-                "仍要保存",
-            )
-        } else {
-            (
-                "尚未验证连接",
-                "当前地址尚未探测成功，保存后可能在连接时失败（适用于桌面端休眠或离线预填）。确定保存吗？",
-                "确认保存",
-            )
         };
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
-            dialog.title(title).child(message).footer(
+            let ok = Button::new("save-ok");
+            let ok = if copy.danger {
+                ok.danger()
+            } else {
+                ok.primary()
+            };
+            dialog.title(copy.title).child(copy.message).footer(
                 DialogFooter::new()
                     .child(DialogClose::new().child(Button::new("save-cancel").label("取消")))
-                    .child(Button::new("save-ok").danger().label(ok_label).on_click(
-                        move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| this.save(cx));
-                            window.close_dialog(cx);
-                        },
-                    )),
+                    .child(ok.label(copy.ok_label).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.save(cx));
+                        window.close_dialog(cx);
+                    })),
             )
         });
     }

@@ -77,16 +77,21 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 ## 协议要点（均已对照上游源码核实）
 
 - 鉴权：`Authorization: Bearer <token>` 或 `?token=`（WS 只能走 query）。默认 `same-user-auto` 信任模式下，同账号
-  Tailscale 手机免 token。握手探测用 `GET /status`（非回环来源下 `/v1/identity` 必 403，不可用）；
+  Tailscale 手机免 token；但通过 `adb reverse` / 回环地址连接真实 `remote-connect` 扩展时同样需要口令
+  （`mock_sidecar` 可传 `--token <口令>` 模拟）。握手探测用 `GET /status`（非回环来源下 `/v1/identity` 必 403，不可用）；
   身份与会话摘要用 `GET /mobile/api/bootstrap`（受桌面端 `enable_mobile_web` 控制，关闭时 404 → 降级为仅历史会话）。
 - 会话流：WS `/v1/ws/session?workspace=&session_id=&live=1`；首两帧为 plugins 事件与 `SessionConfigured`；
   新建会话首连不带 `session_id`，客户端在 `SessionConfigured` 后记住 id，重连必须带上，否则桌面端会再开一个空会话。
   `slot=remote`（`readonly`）的实时会话只拉快照，不连会话流。
-  服务端推 `Event`，客户端发 `Submission`（`zhuye_protocol`）；用 `WireEvent` 容错解码未知事件。
+  快照含 `records_truncated`（超 2000 条或约 8 MiB 时由桌面端裁剪），为真时顶栏提示「仅加载最近 N 条历史记录」，
+  且 `SnapshotSync` 改用连续消息锚点（`anchor_tail`）对账本地乐观发送。
+  服务端推 `Event`，客户端发 `Submission`（`zhuye_protocol`）；用 `WireEvent` 容错解码未知事件；
+  收到 `stream_lagged` / `event_stream_lagged` 时落成提示并按 2s 节流自动重拉快照。
 - 终端：WS `/v1/ws/pty?workspace=`；需要 `share_workspaces && allow_remote_write`。输入帧为原始字节，尺寸变化发 `Resize`。
 - 写操作受 `allow_remote_write` 与只读白名单 `is_readonly_op` 约束。
 - `/v1/git/*` 全部是 **POST + JSON body**；`/v1/git/status` 的 `status` 字段是裁剪后的 porcelain 代码
-  （`M`/`MM`/`??`/`A`/`D`…）；`/v1/fs/list` 默认深度 4 扁平返回，PWA 传 `max_depth: 1`（本端一致）；
+  （`M`/`MM`/`??`/`A`/`D`…）；`/v1/git/working-diff` 桌面端上限 4 MiB 并追加截断尾标，移动端 `MAX_DIFF_BYTES` 留足 8 MiB
+  以容纳 JSON 转义与尾标，`diff.rs` 识别尾标后在 Git 页展示提示条；`/v1/fs/list` 默认深度 4 扁平返回，PWA 传 `max_depth: 1`（本端一致）；
   `/v1/search` 默认上限 200、PWA 请求 40 条（本端请求 200，页面最多显示 200）。
 - PWA 对齐的行为细节：审批按钮「批准一次 / 本会话允许 / 拒绝」（拒绝原因可填，留空默认「用户在移动端拒绝」）；选择题每题一个
   「自定义补充（可选）」输入框，提交每题一个 `Answer{selected, custom}`，跳过发每题空答案；request id 放在 op 内部；

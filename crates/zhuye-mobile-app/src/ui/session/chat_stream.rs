@@ -1,16 +1,34 @@
 //! 聊天视图的流连接、快照对齐与能力同步逻辑（实现在 [`ChatView`] 上）。
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity};
 use zhuye_mobile_core::{
     MobileError,
+    reducer::is_stream_lagged_event,
     ws::{SessionEvents, SessionStream, SessionTarget, StreamEvent},
 };
 use zhuye_protocol::Event;
 
 use super::chat_view::{ChatView, Link};
 use crate::state::{AppState, spawn_io};
+
+/// 事件流落后自动重拉快照的最小间隔（对齐上游 PWA `app.js:495` 防风暴守卫）。
+pub(super) const LAG_RELOAD_COOLDOWN: Duration = Duration::from_secs(2);
+
+pub(super) fn should_reload_for_lag(
+    mobile_web: bool,
+    has_session_id: bool,
+    snapshot_loading: bool,
+    last_reload: Option<Instant>,
+    now: Instant,
+) -> bool {
+    mobile_web
+        && has_session_id
+        && !snapshot_loading
+        && last_reload.is_none_or(|t| now.duration_since(t) >= LAG_RELOAD_COOLDOWN)
+}
 
 impl ChatView {
     pub(super) fn sync_capabilities(&mut self, app: &Entity<AppState>, cx: &mut Context<Self>) {
@@ -205,6 +223,7 @@ impl ChatView {
     }
 
     fn apply_event(&mut self, ev: Event, cx: &mut Context<Self>) {
+        let is_lag = is_stream_lagged_event(&ev);
         let before = self.model.items.len();
         let out = self.sync.on_event(&mut self.model, ev);
         self.clear_resolved(&out.resolved_ids);
@@ -214,6 +233,19 @@ impl ChatView {
             self.reset_scroller(cx);
         } else if out.applied {
             self.sync_rows(before, cx);
+        }
+        if is_lag {
+            let now = Instant::now();
+            if should_reload_for_lag(
+                self.mobile_web,
+                self.session_id().is_some(),
+                self.snapshot_loading,
+                self.last_lag_reload,
+                now,
+            ) {
+                self.last_lag_reload = Some(now);
+                self.load_snapshot(false, cx);
+            }
         }
     }
 
@@ -335,3 +367,7 @@ impl ChatView {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "chat_stream_tests.rs"]
+mod tests;

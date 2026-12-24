@@ -78,5 +78,17 @@ async fn truncates_oversized_error_body() {
     assert_eq!(text.len(), 64);
     const {
         assert!(MAX_ERROR_BYTES < MAX_DIFF_BYTES);
+        assert!(MAX_DIFF_BYTES > 4 * 1024 * 1024 + 1024);
     }
+}
+
+#[tokio::test]
+async fn diff_limit_accepts_truncated_upstream_payload_with_json_overhead() {
+    let raw_diff = format!(
+        "{}\n... [diff truncated at 4194304 bytes]\n",
+        "a".repeat(4 * 1024 * 1024)
+    );
+    let body = serde_json::to_string(&raw_diff).unwrap();
+    assert!(body.len() > 4 * 1024 * 1024);
+    assert!(body.len() <= MAX_DIFF_BYTES);
 }

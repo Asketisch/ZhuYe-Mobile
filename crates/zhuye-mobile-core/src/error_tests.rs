@@ -76,3 +76,53 @@ fn maps_additional_upstream_errors_to_chinese() {
     let e = MobileError::from_http(400, r#"{"error":"invalid session id"}"#);
     assert!(e.to_string().contains("会话 ID 无效"), "{e}");
 }
+
+#[test]
+fn maps_loopback_401_and_workspace_scope_403_to_chinese() {
+    let e = MobileError::from_http(
+        401,
+        r#"{"error":"auth_token is required for loopback requests under same-user-auto"}"#,
+    );
+    assert!(e.to_string().contains("回环地址"), "{e}");
+    assert!(e.is_auth_rejected());
+
+    let cases = [
+        (
+            "workspace is not in shared workspace list on this device",
+            "未加入桌面端共享列表",
+        ),
+        (
+            "directory is outside shared workspaces on this device",
+            "不在桌面端共享工作区范围内",
+        ),
+        (
+            "session workspace is not shared on this device",
+            "所属工作区未共享",
+        ),
+        (
+            "session has no shared workspace binding on this device",
+            "未绑定共享工作区",
+        ),
+        (
+            "session does not belong to requested workspace",
+            "不属于当前请求的工作区",
+        ),
+        (
+            "proxied loopback request requires auth_token (tailscale whois cannot verify forwarded peer)",
+            "经反代转发的回环请求需要配置访问口令",
+        ),
+        (
+            "proxied loopback request cannot verify tailscale whois under same-user-plus-token",
+            "无法校验 Tailscale 身份",
+        ),
+    ];
+    for (raw, expected) in cases {
+        let body = serde_json::json!({ "error": raw }).to_string();
+        let e = MobileError::from_http(403, &body);
+        assert!(e.to_string().contains(expected), "{raw} -> {e}");
+    }
+
+    let ws_msg =
+        super::translate_server_message("workspace is not in shared workspace list on this device");
+    assert!(ws_msg.contains("未加入桌面端共享列表"), "{ws_msg}");
+}

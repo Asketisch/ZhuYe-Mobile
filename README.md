@@ -125,7 +125,7 @@ scripts/build-android.sh                                           # arm64-v8a �
 scripts/build-android.sh --release --no-run                        # 仅构建 Release APK
 ```
 
-流程：`cargo ndk` 编 `libzhuye_mobile_app.so` → `./gradlew assembleDebug|Release` → `adb install -r` → 启动 `com.asketisch.zhuyemobile/dev.gpui.mobile.GpuiActivity`。日志：`adb logcat -s zhuye-mobile`。局域网调试可执行 `adb reverse tcp:4732 tcp:4732` 后添加 `http://127.0.0.1:4732`。
+流程：`cargo ndk` 编 `libzhuye_mobile_app.so` → `./gradlew assembleDebug|Release` → `adb install -r` → 启动 `com.asketisch.zhuyemobile/dev.gpui.mobile.GpuiActivity`。日志：`adb logcat -s zhuye-mobile`。局域网调试可执行 `adb reverse tcp:4732 tcp:4732` 后添加 `http://127.0.0.1:4732`（连接真实桌面端 `remote-connect` 扩展时，回环地址同样需要填写访问口令；连接 `mock_sidecar` 时可按需传 `--token <口令>`）。
 
 ### 3. iOS
 

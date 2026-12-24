@@ -86,7 +86,7 @@ scripts/build-android.sh                                           # arm64-v8a o
 scripts/build-android.sh --release --no-run                        # build release APK only
 ```
 
-Logs: `adb logcat -s zhuye-mobile`. For LAN debugging, run `adb reverse tcp:4732 tcp:4732` and add `http://127.0.0.1:4732`.
+Logs: `adb logcat -s zhuye-mobile`. For LAN debugging, run `adb reverse tcp:4732 tcp:4732` and add `http://127.0.0.1:4732` (real desktop `remote-connect` requires a Bearer token on loopback; `mock_sidecar` accepts an optional `--token <TOKEN>`).
 
 ### iOS
 

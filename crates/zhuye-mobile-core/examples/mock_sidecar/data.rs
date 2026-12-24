@@ -29,12 +29,12 @@ pub(crate) fn status() -> Value {
     })
 }
 
-pub(crate) fn bootstrap() -> Value {
+pub(crate) fn bootstrap(auth_required: bool) -> Value {
     json!({
         "host_name": "Mock Desktop", "dns_name": "mock-host.example.ts.net",
         "tailnet_name": "example.ts.net", "port": 4733, "version": "0.1.4",
         "submodule_version": "mock", "share_workspaces": true, "allow_remote_write": true,
-        "trust_mode": "token-only", "auth_required": false, "desktop": {"platform": "mock"},
+        "trust_mode": "token-only", "auth_required": auth_required, "desktop": {"platform": "mock"},
     })
 }
 

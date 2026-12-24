@@ -33,14 +33,40 @@ pub struct FileDiff {
     pub lines: Vec<DiffLine>,
 }
 
-/// 解析 `git diff` 风格的统一 diff。
-///
-/// 以 `diff --git a/X b/X` 分段；支持 C 引号转义路径（如中文文件名）与含 ` b/` 的路径。
-/// hunk 内以 `+`/`-` 开头的行一律视为增删行（含 `++ `/`-- ` 开头的真实内容）。
-pub fn parse_unified_diff(text: &str) -> Vec<FileDiff> {
+/// 解析统一 diff 的结果，附带是否检测到上游截断尾标。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedDiff {
+    pub sections: Vec<FileDiff>,
+    pub truncated: bool,
+}
+
+/// 识别上游 `diff_stat.rs` 追加的截断尾标行：`... [diff truncated at <N> bytes]`。
+fn is_truncation_marker(line: &str) -> bool {
+    line.strip_prefix("... [diff truncated at ")
+        .and_then(|rest| rest.strip_suffix(" bytes]"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 解析 `git diff` 风格的统一 diff，并识别上游 4 MiB 截断尾标。
+pub fn parse_unified_diff_report(text: &str) -> ParsedDiff {
     let mut sections: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
-    for raw in text.lines() {
+    let mut truncated = false;
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    let body = match trimmed.rsplit_once('\n') {
+        Some((head, last)) if is_truncation_marker(last) => {
+            truncated = true;
+            head
+        }
+        None if is_truncation_marker(trimmed) => {
+            return ParsedDiff {
+                sections,
+                truncated: true,
+            };
+        }
+        _ => text,
+    };
+    for raw in body.lines() {
         if let Some(rest) = raw.strip_prefix("diff --git ") {
             in_hunk = false;
             sections.push(FileDiff {
@@ -113,7 +139,19 @@ pub fn parse_unified_diff(text: &str) -> Vec<FileDiff> {
             }),
         }
     }
-    sections
+    ParsedDiff {
+        sections,
+        truncated,
+    }
+}
+
+/// 解析 `git diff` 风格的统一 diff。
+///
+/// 以 `diff --git a/X b/X` 分段；支持 C 引号转义路径（如中文文件名）与含 ` b/` 的路径。
+/// hunk 内以 `+`/`-` 开头的行一律视为增删行（含 `++ `/`-- ` 开头的真实内容）。
+#[cfg(test)]
+pub fn parse_unified_diff(text: &str) -> Vec<FileDiff> {
+    parse_unified_diff_report(text).sections
 }
 
 /// 从 `+++ b/...` 或 `--- a/...` 读取路径（忽略 `/dev/null` 与 tab 后的时间戳）。

@@ -89,6 +89,8 @@ pub struct ChatModel {
     pub permission_mode: String,
     pub session_id: Option<String>,
     pub title: Option<String>,
+    pub records_truncated: bool,
+    pub truncated_loaded_count: usize,
     pub revision: u64,
     stream_msg: Option<usize>,
     stream_think: Option<usize>,
@@ -108,6 +110,8 @@ impl Default for ChatModel {
             permission_mode: "auto".into(),
             session_id: None,
             title: None,
+            records_truncated: false,
+            truncated_loaded_count: 0,
             revision: 0,
             stream_msg: None,
             stream_think: None,
@@ -232,6 +236,11 @@ impl ChatModel {
                 text: format!("上下文已压缩（移除 {} 条）", e.removed_messages),
             }),
             EventMsg::Custom(c) => changed = self.apply_remote_user_input(c),
+            EventMsg::Error(e) if is_stream_lagged_code(&e.code) => {
+                self.items.push(ChatItem::Notice {
+                    text: "事件流落后，正在自动重新同步会话快照…".into(),
+                });
+            }
             EventMsg::Error(e) => self.items.push(ChatItem::Error {
                 code: e.code.clone(),
                 message: e.message.clone(),
@@ -264,6 +273,8 @@ impl ChatModel {
             self.permission_mode = mode.clone();
         }
         self.running = snap.running;
+        self.records_truncated = snap.records_truncated;
+        self.truncated_loaded_count = snap.records.len();
         for record in &snap.records {
             self.apply_record(record);
         }
@@ -299,7 +310,21 @@ impl ChatModel {
         self.record_submission_id(submission_id);
     }
 
+    pub(super) fn stream_msg_slot(&self) -> Option<usize> {
+        self.stream_msg
+    }
+
     pub fn pending(&self, request_id: &str) -> Option<&PendingCard> {
         self.pending.iter().find(|c| c.request_id == request_id)
     }
+}
+
+/// 识别上游广播缓冲溢出错误码（Desktop 为 `stream_lagged`，Plugins 为 `event_stream_lagged`）。
+pub fn is_stream_lagged_code(code: &str) -> bool {
+    matches!(code, "stream_lagged" | "event_stream_lagged")
+}
+
+/// 判断实时事件是否为上游事件流落后通知。
+pub fn is_stream_lagged_event(ev: &Event) -> bool {
+    matches!(&ev.msg, EventMsg::Error(e) if is_stream_lagged_code(&e.code))
 }

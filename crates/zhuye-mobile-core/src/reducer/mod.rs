@@ -8,7 +8,9 @@ mod pending;
 mod sync;
 mod text;
 
-pub use chat_model::{ChatItem, ChatModel, Role, ToolState};
+pub use chat_model::{
+    ChatItem, ChatModel, Role, ToolState, is_stream_lagged_code, is_stream_lagged_event,
+};
 pub use pending::{PendingCard, PendingKind};
 pub use sync::{SnapshotSync, SyncOutcome};
 pub use text::{extract_text, pretty_json};
@@ -16,5 +18,8 @@ pub use text::{extract_text, pretty_json};
 #[cfg(test)]
 #[path = "sync_tests.rs"]
 mod sync_tests;
+#[cfg(test)]
+#[path = "sync_truncated_tests.rs"]
+mod sync_truncated_tests;
 #[cfg(test)]
 mod tests;

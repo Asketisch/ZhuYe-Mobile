@@ -149,3 +149,28 @@ fn parses_c_quoted_utf8_and_space_b_paths() {
     assert_eq!(sections[0].path, "中文.rs");
     assert_eq!(sections[1].path, "src/a b/c.rs");
 }
+
+#[test]
+fn parses_upstream_truncation_marker_without_polluting_hunk() {
+    let raw = concat!(
+        "diff --git a/src/big.rs b/src/big.rs\n",
+        "--- a/src/big.rs\n",
+        "+++ b/src/big.rs\n",
+        "@@ -1,2 +1,2 @@\n",
+        "-old\n",
+        "+new\n",
+        "... [diff truncated at 4194304 bytes]\n",
+    );
+    let parsed = super::parse_unified_diff_report(raw);
+    assert!(parsed.truncated);
+    assert_eq!(parsed.sections.len(), 1);
+    assert!(
+        parsed.sections[0]
+            .lines
+            .iter()
+            .all(|l| !l.text.contains("diff truncated"))
+    );
+
+    let normal = super::parse_unified_diff_report(DIFF);
+    assert!(!normal.truncated);
+}

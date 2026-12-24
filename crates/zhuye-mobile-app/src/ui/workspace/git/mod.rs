@@ -25,7 +25,7 @@ use zhuye_mobile_core::{
 use crate::platform;
 use crate::state::{AppState, Nav, ToastLevel, spawn_io};
 use crate::theme;
-use crate::ui::workspace::diff::{FileDiff, parse_unified_diff};
+use crate::ui::workspace::diff::{FileDiff, parse_unified_diff_report};
 use crate::ui::{
     card, empty_hint, error_box, grouped_card, hairline_divider, loading_row, page, section_title,
 };
@@ -40,6 +40,8 @@ struct Loaded {
     status: GitStatus,
     /// 整棵工作树的 diff，已按文件切分；桌面端不支持该接口时为空。
     diffs: Vec<FileDiff>,
+    /// 上游 `working-diff` 是否触发 4 MiB 截断。
+    diff_truncated: bool,
     log: Vec<GitLogEntry>,
     warnings: Vec<String>,
 }
@@ -68,12 +70,15 @@ async fn load(
     .await;
     let status = status?;
     let mut warnings = Vec::new();
-    let diffs = match diff {
-        Ok(text) => parse_unified_diff(&text),
+    let (diffs, diff_truncated) = match diff {
+        Ok(text) => {
+            let parsed = parse_unified_diff_report(&text);
+            (parsed.sections, parsed.truncated)
+        }
         Err(e) => {
             log::warn!("读取 Git diff 失败：{e}");
             warnings.push(format!("读取改动详情失败：{e}"));
-            Vec::new()
+            (Vec::new(), false)
         }
     };
     let log = match log {
@@ -88,6 +93,7 @@ async fn load(
         peer_status,
         status,
         diffs,
+        diff_truncated,
         log,
         warnings,
     })
@@ -364,6 +370,20 @@ impl Render for GitView {
         let has_staged = !staged.is_empty();
 
         body = body.child(branch_card(self, cx));
+        if loaded.diff_truncated {
+            body = body.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(theme::CARD_RADIUS))
+                    .border_1()
+                    .border_color(p.warn.opacity(0.32))
+                    .bg(p.warn.opacity(0.10))
+                    .text_xs()
+                    .text_color(p.warn)
+                    .child("工作树改动超过 4 MiB，仅展示前部内容，靠后的文件可能不完整"),
+            );
+        }
         if writable {
             body = body.child(
                 card(cx)

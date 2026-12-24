@@ -49,17 +49,23 @@ jobs:
               ET.parse(path)
 
           with open("platform/ios/Info.plist", "rb") as f:
-              plist_ver = plistlib.load(f)["CFBundleShortVersionString"]
+              plist = plistlib.load(f)
+          plist_ver = plist["CFBundleShortVersionString"]
+          plist_build = str(plist.get("CFBundleVersion", "")).strip()
 
           cargo_toml = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
           m_cargo = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', cargo_toml)
           gradle = pathlib.Path("platform/android/gradle/app/build.gradle.kts").read_text(encoding="utf-8")
           m_gradle = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
-          if not m_cargo or not m_gradle:
-              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号")
+          m_gradle_code = re.search(r'\bversionCode\s*=\s*(\d+)', gradle)
+          if not m_cargo or not m_gradle or not m_gradle_code:
+              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号或构建号")
           cargo_ver, gradle_ver = m_cargo.group(1), m_gradle.group(1)
+          gradle_code = m_gradle_code.group(1)
           if len({cargo_ver, gradle_ver, plist_ver}) != 1:
               sys.exit(f"FAIL: 版本号不一致 Cargo.toml={cargo_ver} gradle={gradle_ver} Info.plist={plist_ver}")
+          if not plist_build.isdigit() or int(plist_build) < 1 or int(gradle_code) < 1 or int(plist_build) != int(gradle_code):
+              sys.exit(f"FAIL: 构建号不一致或非法 gradle versionCode={gradle_code} Info.plist CFBundleVersion={plist_build}")
 
           if os.environ.get("GITHUB_REF_TYPE") == "tag":
               tag_ver = os.environ["GITHUB_REF_NAME"].removeprefix("v")
@@ -76,7 +82,7 @@ jobs:
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version={cargo_ver}\n")
-          print(f"OK: pre-release gate passed for v{cargo_ver}")
+          print(f"OK: pre-release gate passed for v{cargo_ver} (build {gradle_code})")
           PY
 
       - name: Install Rust toolchain
@@ -199,13 +205,25 @@ jobs:
         run: scripts/build-android.sh --release --no-run --abis arm64-v8a
 
       - name: Verify APK signature
+        env:
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           apk="platform/android/gradle/app/build/outputs/apk/release/app-release.apk"
           test -f "$apk"
           apksigner="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -1)"
           test -x "$apksigner"
-          "$apksigner" verify --verbose "$apk"
+          certs="$("$apksigner" verify --verbose --print-certs "$apk")"
+          echo "$certs"
+          if [ -n "${EXPECTED_CERT_SHA256}" ]; then
+            expected="$(printf '%s' "${EXPECTED_CERT_SHA256}" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+            actual="$(printf '%s\n' "$certs" | awk -F': ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
+              echo "FAIL: APK 证书 SHA-256 指纹不匹配 expected=${expected} actual=${actual:-<empty>}" >&2
+              exit 1
+            fi
+            echo "OK: APK 证书 SHA-256 指纹匹配。"
+          fi
 
       - name: Stage Android artifact
         run: |

@@ -91,12 +91,14 @@ fn snapshot_parses_live_sessions_payload_with_in_flight_preview() {
              "turn_id": "11111111-2222-4333-8444-555555555555", "call_id": "c1", "tool_name": "bash",
              "phase": "completed", "is_error": false, "at": "2026-12-22T00:00:01Z"}
         ],
+        "records_truncated": false,
         "pending_interactions": [],
         "in_flight_preview": {"user_text": "继续", "thinking_text": "…", "assistant_text": "好的",
             "tool_calls": [{"call_id": "c2", "tool_name": "read", "done": false, "is_error": false}]}
     });
     let s: SessionSnapshot = serde_json::from_value(v).unwrap();
     assert_eq!(s.records.len(), 3);
+    assert!(!s.records_truncated);
     let preview = s.in_flight().expect("preview parses");
     assert_eq!(preview.assistant_text, "好的");
     assert_eq!(preview.tool_calls[0].tool_name, "read");
@@ -107,4 +109,16 @@ fn snapshot_without_preview_is_none() {
     let s: SessionSnapshot =
         serde_json::from_value(json!({"session_id": "x", "records": []})).unwrap();
     assert!(s.in_flight().is_none());
+    assert!(!s.records_truncated);
+}
+
+#[test]
+fn snapshot_parses_records_truncated_flag() {
+    let s: SessionSnapshot = serde_json::from_value(json!({
+        "session_id": "x",
+        "records": [],
+        "records_truncated": true
+    }))
+    .unwrap();
+    assert!(s.records_truncated);
 }

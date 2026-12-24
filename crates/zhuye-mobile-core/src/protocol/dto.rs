@@ -180,6 +180,7 @@ pub struct SessionSnapshot {
     pub running: bool,
     pub permission_mode: Option<String>,
     pub records: Vec<RolloutRecord>,
+    pub records_truncated: bool,
     pub pending_interactions: Vec<PendingInteraction>,
     pub in_flight_preview: Option<serde_json::Value>,
 }

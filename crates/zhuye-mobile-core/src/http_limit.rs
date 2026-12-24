@@ -10,8 +10,9 @@ pub(crate) const MAX_META_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// 目录列表、搜索结果与会话列表响应上限。
 pub(crate) const MAX_SEARCH_BYTES: usize = 4 * 1024 * 1024;
-/// Git 工作树 diff 响应上限（上游 `git diff HEAD` 无字节截断）。
-pub(crate) const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024;
+/// Git 工作树 diff 响应上限（上游 `diff_stat.rs` 原始上限 4 MiB 且会追加截断尾标，
+/// 经 JSON 字符串转义后响应体可能超过 4 MiB，故留足 8 MiB 余量）。
+pub(crate) const MAX_DIFF_BYTES: usize = 8 * 1024 * 1024;
 /// 会话快照上限（长会话含多条记录与工具元信息）。
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 /// 非 2xx 错误响应体读取上限（足够解析 `{"error": ...}`）。

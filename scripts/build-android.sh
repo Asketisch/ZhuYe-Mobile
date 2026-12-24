@@ -13,7 +13,7 @@
 #   --screenshot  启动后等待几秒，用 adb 截屏保存到指定路径。
 #
 # 真机访问桌面端：手机与桌面登录同一个 Tailscale 账号，在应用里添加设备即可。
-# 用局域网调试时，可先 `adb reverse tcp:4732 tcp:4732`，再添加设备 `http://127.0.0.1:4732`。
+# 用局域网调试时，可先 `adb reverse tcp:4732 tcp:4732`，再添加设备 `http://127.0.0.1:4732`（连接真实 remote-connect 需填写访问口令）。
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"

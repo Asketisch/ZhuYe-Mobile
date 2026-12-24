@@ -57,17 +57,23 @@ jobs:
               ET.parse(path)
 
           with open("platform/ios/Info.plist", "rb") as f:
-              plist_ver = plistlib.load(f)["CFBundleShortVersionString"]
+              plist = plistlib.load(f)
+          plist_ver = plist["CFBundleShortVersionString"]
+          plist_build = str(plist.get("CFBundleVersion", "")).strip()
 
           cargo_toml = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
           m_cargo = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', cargo_toml)
           gradle = pathlib.Path("platform/android/gradle/app/build.gradle.kts").read_text(encoding="utf-8")
           m_gradle = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
-          if not m_cargo or not m_gradle:
-              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号")
+          m_gradle_code = re.search(r'\bversionCode\s*=\s*(\d+)', gradle)
+          if not m_cargo or not m_gradle or not m_gradle_code:
+              sys.exit("FAIL: 无法从 Cargo.toml 或 build.gradle.kts 读取版本号或构建号")
           cargo_ver, gradle_ver = m_cargo.group(1), m_gradle.group(1)
+          gradle_code = m_gradle_code.group(1)
           if len({cargo_ver, gradle_ver, plist_ver}) != 1:
               sys.exit(f"FAIL: 版本号不一致 Cargo.toml={cargo_ver} gradle={gradle_ver} Info.plist={plist_ver}")
+          if not plist_build.isdigit() or int(plist_build) < 1 or int(gradle_code) < 1 or int(plist_build) != int(gradle_code):
+              sys.exit(f"FAIL: 构建号不一致或非法 gradle versionCode={gradle_code} Info.plist CFBundleVersion={plist_build}")
 
           oversized = []
           for rs in sorted(pathlib.Path("crates").rglob("*.rs")):
@@ -77,7 +83,7 @@ jobs:
           if oversized:
               sys.exit("FAIL: 以下 Rust 文件超过 500 行上限：\n" + "\n".join(oversized))
 
-          print(f"OK: version={cargo_ver}, XML/Plist valid, all .rs <= 500 lines")
+          print(f"OK: version={cargo_ver} build={gradle_code}, XML/Plist valid, all .rs <= 500 lines")
           PY
 
   core:

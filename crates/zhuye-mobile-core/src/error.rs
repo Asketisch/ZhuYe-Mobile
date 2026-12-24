@@ -60,6 +60,9 @@ impl MobileError {
     pub fn from_http(status: u16, body: &str) -> Self {
         let server = server_error_text(body);
         let message = match status {
+            401 if server.contains("loopback") => {
+                "回环地址也需要访问口令：桌面端要求 Bearer Token，请编辑设备并填写口令".to_string()
+            }
             401 => "需要访问口令：桌面端要求 Bearer Token，请编辑设备并填写口令".to_string(),
             403 if server.contains("outside tailscale CGNAT") => {
                 "来源地址不在 Tailscale 网段：请先在手机上连接 Tailscale 后重试".to_string()
@@ -69,18 +72,6 @@ impl MobileError {
             }
             403 if server.contains("self user_id unavailable") => {
                 "桌面端无法确认 Tailscale 身份：请确认桌面端 Tailscale 已登录，或在桌面端改用「仅 Token」信任模式".to_string()
-            }
-            403 if server.contains("workspace sharing") => {
-                "桌面端已关闭工作区共享".to_string()
-            }
-            403 if server.contains("remote write operations are disabled") => {
-                "桌面端已关闭远程写入权限".to_string()
-            }
-            403 if server.contains("remote PTY disabled") => {
-                "桌面端未开启远程终端（需同时启用工作区共享与远程写入）".to_string()
-            }
-            403 if server.contains("remote PTY write disabled") => {
-                "桌面端已关闭远程终端写入权限".to_string()
             }
             403 if server.contains("whois timed out")
                 || server.contains("no tailscale binary candidate")
@@ -92,6 +83,10 @@ impl MobileError {
             403 if server.contains("cross-origin") => {
                 "请求被桌面端的同源校验拦截".to_string()
             }
+            403 => match match_server_reason(&server) {
+                Some(translated) => translated.to_string(),
+                None => format!("桌面端返回 HTTP 403{}", translated_suffix(&server)),
+            },
             404 if server.contains("mobile web") => {
                 "桌面端未开启「移动端 Web 控制端点」，请在远程连接页打开后重试".to_string()
             }
@@ -154,38 +149,53 @@ pub fn decode_json<T: DeserializeOwned>(text: &str) -> Result<T, MobileError> {
     serde_json::from_str(text).map_err(MobileError::from)
 }
 
-/// 把桌面端 WS / 拒绝帧里的常见英文错误映射为中文提示；未匹配时记日志并返回中文兜底。
+/// 统一映射桌面端 HTTP 403 / WS 拒绝帧里常见的英文原因。
+fn match_server_reason(text: &str) -> Option<&'static str> {
+    if text.contains("workspace sharing") {
+        Some("桌面端已关闭工作区共享")
+    } else if text.contains("workspace is not in shared workspace list") {
+        Some("该工作区未加入桌面端共享列表")
+    } else if text.contains("directory is outside shared workspaces") {
+        Some("目标目录不在桌面端共享工作区范围内")
+    } else if text.contains("session workspace is not shared") {
+        Some("该会话所属工作区未共享")
+    } else if text.contains("session has no shared workspace binding") {
+        Some("该会话未绑定共享工作区，无法远程访问")
+    } else if text.contains("session does not belong to requested workspace") {
+        Some("该会话不属于当前请求的工作区")
+    } else if text.contains("proxied loopback request requires auth_token") {
+        Some("经反代转发的回环请求需要配置访问口令")
+    } else if text.contains("proxied loopback request cannot verify tailscale whois") {
+        Some("经反代转发的回环请求无法校验 Tailscale 身份，请改用「仅 Token」或直连 Tailscale 地址")
+    } else if text.contains("remote PTY disabled") {
+        Some("桌面端未开启远程终端（需同时启用工作区共享与远程写入）")
+    } else if text.contains("remote PTY write disabled") {
+        Some("桌面端已关闭远程终端写入权限")
+    } else if text.contains("remote write operations are disabled") {
+        Some("桌面端已关闭远程写入权限")
+    } else if text.contains("workspace query param required") {
+        Some("缺少工作区参数")
+    } else if text.contains("invalid workspace path") {
+        Some("工作区路径无效")
+    } else if text.contains("workspace is not a directory") {
+        Some("工作区路径不是目录")
+    } else if text.contains("workspace not found") {
+        Some("桌面端找不到该工作区")
+    } else if text.contains("invalid session id") {
+        Some("会话 ID 无效")
+    } else {
+        None
+    }
+}
+
+/// 把桌面端 WS / 拒绝帧里的常见英文错误映射为中文提示；未匹配时记日志并返回截断原文。
 pub fn translate_server_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return "桌面端拒绝了请求".to_string();
     }
-    if trimmed.contains("workspace sharing") {
-        return "桌面端已关闭工作区共享".to_string();
-    }
-    if trimmed.contains("remote PTY disabled") {
-        return "桌面端未开启远程终端（需同时启用工作区共享与远程写入）".to_string();
-    }
-    if trimmed.contains("remote PTY write disabled") {
-        return "桌面端已关闭远程终端写入权限".to_string();
-    }
-    if trimmed.contains("remote write operations are disabled") {
-        return "桌面端已关闭远程写入权限".to_string();
-    }
-    if trimmed.contains("workspace query param required") {
-        return "缺少工作区参数".to_string();
-    }
-    if trimmed.contains("invalid workspace path") {
-        return "工作区路径无效".to_string();
-    }
-    if trimmed.contains("workspace is not a directory") {
-        return "工作区路径不是目录".to_string();
-    }
-    if trimmed.contains("workspace not found") {
-        return "桌面端找不到该工作区".to_string();
-    }
-    if trimmed.contains("invalid session id") {
-        return "会话 ID 无效".to_string();
+    if let Some(translated) = match_server_reason(trimmed) {
+        return translated.to_string();
     }
     // 已经包含中文的消息直接透传。
     if trimmed

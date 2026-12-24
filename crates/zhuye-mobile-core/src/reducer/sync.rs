@@ -6,11 +6,13 @@
 //!   快照落地后以快照为底并重放缓冲事件；同时保留尚未被快照确认的本地乐观用户输入。
 //! - 已知上游限制：`SessionSnapshot` 暂未携带 `seq` 水位字段，且 `RolloutRecord::Message`
 //!   不携带 `submission_id`。因此重连缓冲阶段仅在见到新的 `TurnStarted` 后或预览为空时应用
-//!   `*Delta` 事件，避免同一在途回合内重复拼接字符；本地乐观发送则按同文本在 `model.items`
-//!   中的出现次数水位线（`expected_rank`）叠加回显 `submission_id` 去重。完整消息 / 工具结束 /
-//!   交互 / 状态变更均属幂等或权威事件，一律重放。
+//!   `*Delta` 事件，避免同一在途回合内重复拼接字符；本地乐观发送在完整快照下按同文本出现次数
+//!   水位线（`expected_rank`）叠加回显 `submission_id` 去重，在裁剪快照（`records_truncated`）
+//!   下改按发送前连续消息锚点（`anchor_tail`）核对锚点后的同文本出现序号，避免头部旧消息
+//!   被裁掉后重复画出已入快照的发送。完整消息 / 工具结束 / 交互 / 状态变更均属幂等或权威事件，
+//!   一律重放。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use zhuye_protocol::{Event, EventMsg};
 
@@ -21,14 +23,22 @@ use crate::protocol::SessionSnapshot;
 pub(super) const MAX_BUFFERED_EVENTS: usize = 512;
 /// 最多追踪的本地乐观提交数。
 const MAX_LOCAL_INPUTS: usize = 64;
+/// 裁剪快照锚点最多取发送前连续的权威消息条数。
+const ANCHOR_TAIL_LEN: usize = 4;
+
+type MsgKey = (Role, String);
 
 #[derive(Debug, Clone)]
 struct LocalInput {
     id: String,
     steer: bool,
     text: String,
-    /// 本次发送落地后，模型中同文本用户消息至少应达到的出现次数。
+    /// 完整快照下，本次发送落地后模型中同文本用户消息至少应达到的出现次数。
     expected_rank: usize,
+    /// 裁剪快照下，发送前最近一段连续权威消息锚点（排除未确认本地气泡与在途流式槽位）。
+    anchor_tail: Vec<MsgKey>,
+    /// 本条发送落地后，在 `anchor_tail` 之后同文本用户消息至少应达到的出现次数。
+    pending_ordinal_after_anchor: usize,
 }
 
 /// 一次 `on_event` / `finish_snapshot` / `abort_snapshot` 调用产生的副作用摘要。
@@ -48,6 +58,8 @@ pub struct SnapshotSync {
     buffering: bool,
     buffered: VecDeque<Event>,
     pending_local: VecDeque<LocalInput>,
+    /// 当前 `model.items` 中由本地乐观输入插入的行下标（快照重置前只追加不移位）。
+    local_indices: HashSet<usize>,
 }
 
 impl SnapshotSync {
@@ -79,7 +91,20 @@ impl SnapshotSync {
         submission_id: &str,
     ) {
         let expected_rank = count_user_text(&model.items, text).saturating_add(1);
+        let cutoff = self
+            .local_indices
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(model.items.len());
+        let streaming = model.stream_msg_slot();
+        let (anchor_tail, anchor_end) = capture_anchor_tail(&model.items[..cutoff], streaming);
+        let pending_ordinal_after_anchor =
+            count_user_text(&model.items[anchor_end..], text).saturating_add(1);
+
+        let inserted_at = model.items.len();
         model.note_user_input(text, steer, submission_id);
+        self.local_indices.insert(inserted_at);
         if !submission_id.is_empty() && !normalize_user_text(text).is_empty() {
             if self.pending_local.len() >= MAX_LOCAL_INPUTS {
                 self.pending_local.pop_front();
@@ -89,6 +114,8 @@ impl SnapshotSync {
                 steer,
                 text: text.to_owned(),
                 expected_rank,
+                anchor_tail,
+                pending_ordinal_after_anchor,
             });
         }
     }
@@ -146,16 +173,35 @@ impl SnapshotSync {
         self.buffering = false;
         let buffered = std::mem::take(&mut self.buffered);
         model.apply_snapshot(snap);
+        self.local_indices.clear();
 
-        // 仅按权威快照本身产生的条目数校验水位线，避免重加的乐观气泡影响后续条目的判断。
+        // 仅按权威快照本身产生的条目校验，避免重加的乐观气泡影响后续条目的判断。
         let snap_len = model.items.len();
+        let snap_msgs = if snap.records_truncated {
+            collect_msg_keys(&model.items[..snap_len], None)
+        } else {
+            Vec::new()
+        };
         let mut still_pending = VecDeque::new();
         for item in self.pending_local.drain(..) {
-            if count_user_text(&model.items[..snap_len], &item.text) >= item.expected_rank {
-                model.remember_submission_id(&item.id);
-            } else {
-                model.note_user_input(&item.text, item.steer, &item.id);
-                still_pending.push_back(item);
+            match reconcile_status(
+                snap.records_truncated,
+                &model.items[..snap_len],
+                &snap_msgs,
+                &item,
+            ) {
+                ReconcileStatus::Confirmed => {
+                    model.remember_submission_id(&item.id);
+                }
+                ReconcileStatus::EvictedFromWindow => {
+                    // 锚点已滑出裁剪窗口，视为远端已推进很久，不再把旧气泡复活到新历史底部。
+                }
+                ReconcileStatus::Pending => {
+                    let inserted_at = model.items.len();
+                    model.note_user_input(&item.text, item.steer, &item.id);
+                    self.local_indices.insert(inserted_at);
+                    still_pending.push_back(item);
+                }
             }
         }
         self.pending_local = still_pending;
@@ -203,6 +249,44 @@ impl SnapshotSync {
             resolved_ids,
             overflowed: false,
         }
+    }
+}
+
+enum ReconcileStatus {
+    Confirmed,
+    Pending,
+    EvictedFromWindow,
+}
+
+fn reconcile_status(
+    records_truncated: bool,
+    snap_items: &[ChatItem],
+    snap_msgs: &[MsgKey],
+    item: &LocalInput,
+) -> ReconcileStatus {
+    if !records_truncated || item.anchor_tail.is_empty() {
+        return if count_user_text(snap_items, &item.text) >= item.expected_rank {
+            ReconcileStatus::Confirmed
+        } else {
+            ReconcileStatus::Pending
+        };
+    }
+    let anchor = &item.anchor_tail;
+    let Some(pos) = snap_msgs
+        .windows(anchor.len())
+        .rposition(|window| window == anchor.as_slice())
+    else {
+        return ReconcileStatus::EvictedFromWindow;
+    };
+    let target = normalize_user_text(&item.text);
+    let after_anchor_count = snap_msgs[pos + anchor.len()..]
+        .iter()
+        .filter(|(role, text)| *role == Role::User && text == target)
+        .count();
+    if after_anchor_count >= item.pending_ordinal_after_anchor {
+        ReconcileStatus::Confirmed
+    } else {
+        ReconcileStatus::Pending
     }
 }
 
@@ -256,6 +340,48 @@ fn try_coalesce_delta(queue: &mut VecDeque<Event>, ev: &Event) -> bool {
 fn normalize_user_text(raw: &str) -> &str {
     let s = raw.trim();
     s.strip_prefix("[引导] ").map_or(s, str::trim)
+}
+
+fn normalize_msg_key(role: Role, raw: &str) -> MsgKey {
+    let text = match role {
+        Role::User => normalize_user_text(raw).to_owned(),
+        Role::Assistant | Role::System => raw.trim().to_owned(),
+    };
+    (role, text)
+}
+
+fn collect_msg_keys(items: &[ChatItem], skip_slot: Option<usize>) -> Vec<MsgKey> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(ix, _)| Some(*ix) != skip_slot)
+        .filter_map(|(_, item)| match item {
+            ChatItem::Message { role, text } => Some(normalize_msg_key(*role, text)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 取 `items` 末尾最多 `ANCHOR_TAIL_LEN` 条非流式消息作为锚点，并返回锚点末尾后的下标。
+fn capture_anchor_tail(items: &[ChatItem], skip_slot: Option<usize>) -> (Vec<MsgKey>, usize) {
+    let mut anchor = Vec::with_capacity(ANCHOR_TAIL_LEN);
+    let mut anchor_end = 0usize;
+    for (ix, item) in items.iter().enumerate().rev() {
+        if Some(ix) == skip_slot {
+            continue;
+        }
+        if let ChatItem::Message { role, text } = item {
+            if anchor.is_empty() {
+                anchor_end = ix + 1;
+            }
+            anchor.push(normalize_msg_key(*role, text));
+            if anchor.len() >= ANCHOR_TAIL_LEN {
+                break;
+            }
+        }
+    }
+    anchor.reverse();
+    (anchor, anchor_end)
 }
 
 fn count_user_text(items: &[ChatItem], raw_target: &str) -> usize {

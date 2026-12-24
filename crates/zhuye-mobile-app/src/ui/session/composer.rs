@@ -93,6 +93,8 @@ impl ChatView {
         let snapshot_banner = (!self.model.items.is_empty())
             .then(|| self.snapshot_error.clone())
             .flatten();
+        let truncated_banner = (self.model.records_truncated && !self.model.items.is_empty())
+            .then_some(self.model.truncated_loaded_count);
         let mode = self.model.permission_mode.clone();
         let (dot_color, link_label) = link_status(&self.link);
         div()
@@ -186,6 +188,23 @@ impl ChatView {
                                 .label("重试")
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx))),
                         ),
+                )
+            })
+            .when_some(truncated_banner, |d, count| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .py(px(4.0))
+                        .bg(p.surface_2)
+                        .border_b_1()
+                        .border_color(p.line_subtle)
+                        .text_xs()
+                        .text_color(p.fg_3)
+                        .truncate()
+                        .child(format!(
+                            "仅加载最近 {count} 条历史记录，更早内容保留在桌面端"
+                        )),
                 )
             })
             .into_any_element()
