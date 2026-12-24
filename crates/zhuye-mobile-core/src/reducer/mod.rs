@@ -16,6 +16,9 @@ pub use sync::{SnapshotSync, SyncOutcome};
 pub use text::{extract_text, pretty_json};
 
 #[cfg(test)]
+#[path = "pending_tests.rs"]
+mod pending_tests;
+#[cfg(test)]
 #[path = "sync_tests.rs"]
 mod sync_tests;
 #[cfg(test)]
