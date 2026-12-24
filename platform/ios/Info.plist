@@ -55,9 +55,10 @@
     <true />
     <key>UIRequiresFullScreen</key>
     <true />
-    <!-- 桌面端的 remote-connect 走明文 HTTP / WebSocket（由 Tailscale 隧道或本机回环承载），
-         需要放开 ATS；不同时设 NSAllowsLocalNetworking（iOS 10+ 下它会让 NSAllowsArbitraryLoads 失效）。
-         不会关闭 TLS 证书校验（应用内 HTTPS 请求仍走 rustls + 内置根证书）。 -->
+    <!-- 当前业务 HTTP/WS 全走 Rust reqwest / tokio-tungstenite / rustls-tls-webpki-roots（不经 Apple ATS），
+         GPUI 远程图片已由 DisabledRemoteHttpClient 禁用，公网明文提醒由 EndpointSecurity 分级负责。
+         保留 NSAllowsArbitraryLoads 以免未来引入系统网络组件时阻断 Tailscale CGNAT/动态 *.ts.net；
+         待有 iOS 真机验证环境后再评估删除该键。不同时设 NSAllowsLocalNetworking（iOS 10+ 下它会使之失效）。 -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>

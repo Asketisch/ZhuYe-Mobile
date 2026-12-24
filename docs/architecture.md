@@ -119,8 +119,7 @@
 - `project.yml`（XcodeGen）：静态链接 `target/<ZHUYE_RUST_TARGET>/<debug|release>/libzhuye_mobile_app.a`
   （`-force_load` + `-ObjC` + 框架列表，关闭 `ENABLE_DEBUG_DYLIB`、`DEAD_CODE_STRIPPING`），`ARCHS`/`VALID_ARCHS` 由
   `ZHUYE_ARCHS` 注入，生成共享 scheme `ZhuYeMobile`。
-- `Info.plist`：ATS 放开明文（`NSAllowsArbitraryLoads`，不并设会导致其失效的 `NSAllowsLocalNetworking`；仅针对 remote-connect 的明文 HTTP/WS —— Tailscale CGNAT `100.64.0.0/10` 与用户私有 `*.ts.net` 域名无法用 `NSExceptionDomains` 静态枚举，
-  应用内 HTTPS 仍由 `rustls-tls-webpki-roots` 校验）、`NSLocalNetworkUsageDescription`、`NSCameraUsageDescription`、`CADisableMinimumFrameDurationOnPhone`、
+- `Info.plist`：ATS 当前保留 `NSAllowsArbitraryLoads`（不并设会导致其失效的 `NSAllowsLocalNetworking`；全仓 Swift/Rust 零处调用 `URLSession`/`CFNetwork`/`WKWebView`，业务 HTTP/WS 均走 `reqwest`/`tokio-tungstenite`/`rustls-tls-webpki-roots` 不经 ATS，GPUI 远程图片亦已禁用，公网明文提醒由 `EndpointSecurity` 分级负责；待具备 iOS 真机验证条件后再评估移除该键）、`NSLocalNetworkUsageDescription`、`NSCameraUsageDescription`、`CADisableMinimumFrameDurationOnPhone`、
   `UIRequiresFullScreen`、`zhuye` URL scheme、竖屏 + 左右横屏。
 
 ### Android（`platform/android/gradle/`）
