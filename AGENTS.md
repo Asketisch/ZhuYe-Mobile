@@ -76,9 +76,9 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
 
 ## 协议要点（均已对照上游源码核实）
 
-- 鉴权：`Authorization: Bearer <token>` 或 `?token=`（WS 只能走 query）。默认 `same-user-auto` 信任模式下，同账号
+- 鉴权：`Authorization: Bearer <token>`（原生 HTTP 与 WS 握手均经请求头传递，避免口令进入 URL；服务端仍兼容 `?token=` 与 Cookie 给浏览器 PWA 使用）。默认 `same-user-auto` 信任模式下，同账号
   Tailscale 手机免 token；但通过 `adb reverse` / 回环地址连接真实 `remote-connect` 扩展时同样需要口令
-  （`mock_sidecar` 可传 `--token <口令>` 模拟）。握手探测用 `GET /status`（非回环来源下 `/v1/identity` 必 403，不可用）；
+  （`mock_sidecar` 可传 `--token <口令>` 模拟）。握手探测用 `GET /status`（桌面端与插件端已修复非回环 `/v1/identity` 拉取 Tailscale 身份供 WHOIS 鉴权，仍保留 `/status` 作为跨版本探测入口）；
   身份与会话摘要用 `GET /mobile/api/bootstrap`（受桌面端 `enable_mobile_web` 控制，关闭时 404 → 降级为仅历史会话）。
 - 会话流：WS `/v1/ws/session?workspace=&session_id=&live=1`；首两帧为 plugins 事件与 `SessionConfigured`；
   新建会话首连不带 `session_id`，客户端在 `SessionConfigured` 后记住 id，重连必须带上，否则桌面端会再开一个空会话。

@@ -205,9 +205,18 @@ async fn run_loop(
     let mut retry: u32 = 0;
     let mut pending: VecDeque<SessionCommand> = VecDeque::new();
     loop {
-        // 每次重连都按当前目标拼 URL：新建会话在首连后会记住桌面端分配的 id。
-        let url = client.ws_url("/v1/ws/session", &target.params());
-        match connect_once(&url, &mut target, &mut cmds, &mut pending, &ev).await {
+        // 每次重连都按当前目标拼 URL（不含 token）：新建会话在首连后会记住桌面端分配的 id。
+        let req = match client.ws_request("/v1/ws/session", &target.params()) {
+            Ok(req) => req,
+            Err(e) => {
+                let _ = ev.try_send(StreamEvent::Failed {
+                    code: "invalid_request".into(),
+                    message: e.to_string(),
+                });
+                break;
+            }
+        };
+        match connect_once(req, &mut target, &mut cmds, &mut pending, &ev).await {
             Outcome::Shutdown => break,
             Outcome::Failed { code, message } => {
                 log::warn!("会话流被桌面端拒绝（{code}）：{message}");
@@ -275,7 +284,7 @@ async fn send_submission(
 }
 
 async fn connect_once(
-    url: &str,
+    req: tokio_tungstenite::tungstenite::handshake::client::Request,
     target: &mut SessionTarget,
     cmds: &mut mpsc::Receiver<SessionCommand>,
     pending: &mut VecDeque<SessionCommand>,
@@ -284,7 +293,7 @@ async fn connect_once(
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(
-            url,
+            req,
             Some(super::util::ws_config(
                 super::util::SESSION_WS_MAX_MESSAGE_BYTES,
                 super::util::SESSION_WS_MAX_FRAME_BYTES,
@@ -302,7 +311,7 @@ async fn connect_once(
         }
         Ok(Err(e)) => {
             let (status, message) = describe_ws_error_with_status(&e);
-            if matches!(status, Some(401 | 404 | 426)) {
+            if matches!(status, Some(401 | 403 | 404 | 426)) {
                 return Outcome::Failed {
                     code: format!("http_{}", status.unwrap_or_default()),
                     message,

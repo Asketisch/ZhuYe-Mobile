@@ -126,3 +126,10 @@ fn maps_loopback_401_and_workspace_scope_403_to_chinese() {
         super::translate_server_message("workspace is not in shared workspace list on this device");
     assert!(ws_msg.contains("未加入桌面端共享列表"), "{ws_msg}");
 }
+
+#[test]
+fn maps_503_connection_limit_to_chinese() {
+    let e = MobileError::from_http(503, r#"{"error":"too many concurrent connections"}"#);
+    assert!(e.to_string().contains("并发连接已满"), "{e}");
+    assert!(e.to_string().contains("并发连接数已达上限"), "{e}");
+}

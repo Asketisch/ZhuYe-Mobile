@@ -99,6 +99,10 @@ impl MobileError {
                 "请求被桌面端拒绝（HTTP {status}）{}",
                 translated_suffix(&server)
             ),
+            503 => format!(
+                "桌面端并发连接已满，请稍后重试（HTTP 503）{}",
+                translated_suffix(&server)
+            ),
             s if s >= 500 => format!(
                 "桌面端内部错误（HTTP {status}）{}",
                 translated_suffix(&server)
@@ -183,6 +187,8 @@ fn match_server_reason(text: &str) -> Option<&'static str> {
         Some("桌面端找不到该工作区")
     } else if text.contains("invalid session id") {
         Some("会话 ID 无效")
+    } else if text.contains("too many concurrent connections") {
+        Some("桌面端并发连接数已达上限")
     } else {
         None
     }

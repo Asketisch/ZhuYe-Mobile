@@ -115,8 +115,21 @@ impl PtyStream {
             ("cols", cols.max(MIN_COLS).to_string()),
             ("rows", rows.max(MIN_ROWS).to_string()),
         ];
-        let url = client.ws_url("/v1/ws/pty", &params);
-        runtime.spawn_detached("pty-stream", run_loop(url, cmd_rx, ev_tx));
+        let req = match client.ws_request("/v1/ws/pty", &params) {
+            Ok(req) => req,
+            Err(e) => {
+                let msg = e.to_string();
+                runtime.spawn_detached("pty-stream-err", async move {
+                    let _ = ev_tx.send(PtyEvent::Error(msg)).await;
+                    let _ = ev_tx.send(PtyEvent::Closed).await;
+                });
+                return Self {
+                    cmd_tx,
+                    events: ev_rx,
+                };
+            }
+        };
+        runtime.spawn_detached("pty-stream", run_loop(req, cmd_rx, ev_tx));
         Self {
             cmd_tx,
             events: ev_rx,
@@ -162,11 +175,15 @@ impl PtyStream {
     }
 }
 
-async fn run_loop(url: String, mut cmds: mpsc::Receiver<PtyCommand>, ev: mpsc::Sender<PtyEvent>) {
+async fn run_loop(
+    req: tokio_tungstenite::tungstenite::handshake::client::Request,
+    mut cmds: mpsc::Receiver<PtyCommand>,
+    ev: mpsc::Sender<PtyEvent>,
+) {
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(
-            url.as_str(),
+            req,
             Some(super::util::ws_config(
                 super::util::PTY_WS_MAX_MESSAGE_BYTES,
                 super::util::PTY_WS_MAX_FRAME_BYTES,

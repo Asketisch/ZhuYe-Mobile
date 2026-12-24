@@ -11,19 +11,25 @@ fn encodes_only_reserved_characters() {
 }
 
 #[test]
-fn ws_url_switches_scheme_and_appends_token() {
-    let client = PeerClient::with_endpoint("http://100.1.2.3:4732/", Some("t ok")).unwrap();
-    let url = client.ws_url(
-        "/v1/ws/session",
-        &[
-            ("workspace", "/w x".to_string()),
-            ("session_id", "s1".to_string()),
-            ("live", "1".to_string()),
-        ],
-    );
+fn ws_url_omits_token_and_ws_request_uses_bearer_header() {
+    let client = PeerClient::with_endpoint("http://100.1.2.3:4732/", Some("t-secret")).unwrap();
+    let params = [
+        ("workspace", "/w x".to_string()),
+        ("session_id", "s1".to_string()),
+        ("live", "1".to_string()),
+    ];
+    let url = client.ws_url("/v1/ws/session", &params);
     assert_eq!(
         url,
-        "ws://100.1.2.3:4732/v1/ws/session?workspace=%2Fw%20x&session_id=s1&live=1&token=t%20ok"
+        "ws://100.1.2.3:4732/v1/ws/session?workspace=%2Fw%20x&session_id=s1&live=1"
+    );
+    let req = client.ws_request("/v1/ws/session", &params).unwrap();
+    assert!(!req.uri().to_string().contains("token="), "{req:?}");
+    assert_eq!(
+        req.headers()
+            .get("Authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer t-secret")
     );
 }
 

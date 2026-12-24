@@ -2,7 +2,7 @@
 //!
 //! 路由与上游 `crates/remote-host/src/server/{mod,mobile_api}.rs` 一一对应：
 //! `/status`（握手）、`/mobile/api/{bootstrap,live-sessions,sessions/*}`、`/v1/{workspaces,sessions,fs,search,git}`。
-//! 鉴权统一走 `Authorization: Bearer`；WebSocket 的 URL 由 [`PeerClient::ws_url`] 生成（令牌放在 query）。
+//! 鉴权统一走 `Authorization: Bearer`（含原生 WebSocket 握手请求头，避免口令进入 URL / 日志）。
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -419,7 +419,7 @@ impl PeerClient {
         Ok(text_from(&v))
     }
 
-    /// 生成 WebSocket 地址：`http` → `ws`、`https` → `wss`，附带参数与（可选）令牌。
+    /// 生成不包含口令的 WebSocket 地址：`http` → `ws`、`https` → `wss`。
     pub fn ws_url(&self, path: &str, params: &[(&str, String)]) -> String {
         let mut url =
             to_ws_base_url(&self.base_url).unwrap_or_else(|| format!("ws://{}", self.base_url));
@@ -427,10 +427,27 @@ impl PeerClient {
         for (k, v) in params {
             append_param(&mut url, k, v);
         }
-        if let Some(tok) = &self.token {
-            append_param(&mut url, "token", tok);
-        }
         url
+    }
+
+    /// 构造带可选 `Authorization: Bearer` 请求头的原生 WebSocket 握手请求。
+    pub fn ws_request(
+        &self,
+        path: &str,
+        params: &[(&str, String)],
+    ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, MobileError> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let url = self.ws_url(path, params);
+        let mut req = url
+            .into_client_request()
+            .map_err(|e| MobileError::InvalidInput(format!("构造 WebSocket 请求失败：{e}")))?;
+        if let Some(tok) = &self.token {
+            let val = format!("Bearer {tok}")
+                .parse()
+                .map_err(|e| MobileError::InvalidInput(format!("无效的访问口令请求头：{e}")))?;
+            req.headers_mut().insert("Authorization", val);
+        }
+        Ok(req)
     }
 }
 

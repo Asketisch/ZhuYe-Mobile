@@ -13,6 +13,8 @@ pub use session::{
 pub(crate) use util::redact_query_token;
 
 #[cfg(test)]
+mod auth_tests;
+#[cfg(test)]
 mod bind_tests;
 #[cfg(test)]
 mod limits_tests;
