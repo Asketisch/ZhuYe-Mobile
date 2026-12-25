@@ -48,20 +48,66 @@ pub(crate) fn describe_ws_error_with_status(e: &WsError) -> (Option<u16>, String
     }
 }
 
-/// 对可能出现在错误消息或 URL 里的 `token=<secret>` 做脱敏，避免口令流入日志与界面。
+/// 对可能出现在错误消息、响应头或 URL 里的 `token=<secret>` 与 `Bearer <secret>` 做脱敏（ASCII 大小写不敏感）。
 pub(crate) fn redact_query_token(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(pos) = rest.find("token=") {
-        out.push_str(&rest[..pos + "token=".len()]);
-        out.push_str("<redacted>");
-        let after = &rest[pos + "token=".len()..];
-        let end = after
-            .find(['&', '#', ' ', '"', '\'', ')', ']'])
-            .unwrap_or(after.len());
-        rest = &after[end..];
+    let mut i = 0;
+    let mut chunk_start = 0;
+    let is_delim = |b: u8| {
+        matches!(
+            b,
+            b'&' | b'#'
+                | b' '
+                | b'\t'
+                | b'\r'
+                | b'\n'
+                | b'"'
+                | b'\''
+                | b')'
+                | b']'
+                | b','
+                | b';'
+                | b'}'
+        )
+    };
+    while i < bytes.len() {
+        if bytes.len() - i >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"token=") {
+            let value_start = i + 6;
+            let mut end = value_start;
+            while end < bytes.len() && !is_delim(bytes[end]) {
+                end += 1;
+            }
+            out.push_str(&text[chunk_start..value_start]);
+            out.push_str("<redacted>");
+            i = end;
+            chunk_start = end;
+            continue;
+        }
+        if (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes.len() - i >= 7
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && matches!(bytes[i + 6], b' ' | b'\t')
+        {
+            let mut value_start = i + 6;
+            while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+                value_start += 1;
+            }
+            let mut end = value_start;
+            while end < bytes.len() && !is_delim(bytes[end]) {
+                end += 1;
+            }
+            if end > value_start {
+                out.push_str(&text[chunk_start..value_start]);
+                out.push_str("<redacted>");
+                i = end;
+                chunk_start = end;
+                continue;
+            }
+        }
+        i += 1;
     }
-    out.push_str(rest);
+    out.push_str(&text[chunk_start..]);
     out
 }
 
@@ -181,5 +227,26 @@ mod tests {
         let got = super::redact_query_token(raw);
         assert!(!got.contains("secret123"), "{got}");
         assert!(got.contains("token=<redacted>&live=1"), "{got}");
+    }
+
+    #[test]
+    fn redacts_case_insensitive_tokens_delimiters_and_bearer() {
+        let raw = "TOKEN=sec1,ToKeN=sec2;token=sec3}\nAuthorization: Bearer jwt.abc-123\r\nbearer   tok_xyz\t错误";
+        let got = super::redact_query_token(raw);
+        assert_eq!(
+            got,
+            "TOKEN=<redacted>,ToKeN=<redacted>;token=<redacted>}\nAuthorization: Bearer <redacted>\r\nbearer   <redacted>\t错误"
+        );
+        // 非单词边界的 `nonbearer` 不应误脱敏；末尾空 `Bearer ` 保持原样。
+        assert_eq!(
+            super::redact_query_token("nonbearer plain Bearer "),
+            "nonbearer plain Bearer "
+        );
+        // 多字节中文字符紧邻分隔符时不发生切片越界。
+        let utf8 = "错误：TOKEN=abc,继续";
+        assert_eq!(
+            super::redact_query_token(utf8),
+            "错误：TOKEN=<redacted>,继续"
+        );
     }
 }

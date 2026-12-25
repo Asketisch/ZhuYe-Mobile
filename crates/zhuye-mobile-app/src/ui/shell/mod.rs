@@ -122,16 +122,13 @@ impl AppShell {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         seed::apply_seed(self, window, cx);
         // 启动时带来的外部深链：仅预填地址，不自动探测，防止恶意网页借机发起请求或携带已存口令（M1）。
-        if initial_boot
-            && let Some(link) = platform::init_deep_links()
-            && let Some(prefill) = platform::parse_deep_link(&link)
-        {
-            self.open_deep_link(prefill, false, window, cx);
+        if initial_boot && let Some(link) = platform::init_deep_links() {
+            self.handle_raw_deep_link(&link, window, cx);
         }
         cx.notify();
     }
 
-    fn open_deep_link(
+    pub(super) fn open_deep_link(
         &mut self,
         prefill: String,
         auto_probe: bool,
@@ -178,10 +175,8 @@ impl AppShell {
         if self.app.is_none() {
             return;
         }
-        while let Some(link) =
-            platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link))
-        {
-            self.open_deep_link(link, false, window, cx);
+        while let Some(link) = platform::take_pending_link() {
+            self.handle_raw_deep_link(&link, window, cx);
         }
         while let Some(result) = platform::take_pending_scan() {
             self.handle_scan_result(result, window, cx);
@@ -230,8 +225,7 @@ impl AppShell {
                 if shell.upgrade().is_none() {
                     break;
                 }
-                let link =
-                    platform::take_pending_link().and_then(|link| platform::parse_deep_link(&link));
+                let link = platform::take_pending_link();
                 let scan = platform::take_pending_scan();
                 if link.is_none() && scan.is_none() {
                     continue;
@@ -242,7 +236,7 @@ impl AppShell {
                             shell
                                 .update(cx, |shell, cx| {
                                     if let Some(link) = link {
-                                        shell.open_deep_link(link, false, window, cx);
+                                        shell.handle_raw_deep_link(&link, window, cx);
                                     }
                                     if let Some(result) = scan {
                                         shell.handle_scan_result(result, window, cx);

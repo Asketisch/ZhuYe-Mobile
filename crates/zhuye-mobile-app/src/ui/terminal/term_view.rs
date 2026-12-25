@@ -99,12 +99,7 @@ impl TerminalView {
     }
 
     pub(super) fn workspace_label(&self) -> &str {
-        self.workspace
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("终端")
+        workspace_label_of(&self.workspace)
     }
 
     /// 实时缩放终端字号并触发重新测量与 PTY resize。
@@ -230,11 +225,15 @@ impl TerminalView {
         let already_ended = matches!(self.link, Link::Closed(_));
         match ev {
             PtyEvent::Opened => {
-                self.link = Link::Open;
+                if !already_ended {
+                    self.link = Link::Open;
+                }
             }
             PtyEvent::Output(text) => {
-                self.link = Link::Open;
-                self.vt.borrow_mut().feed(&text);
+                if !already_ended {
+                    self.link = Link::Open;
+                    self.vt.borrow_mut().feed(&text);
+                }
             }
             PtyEvent::Exit { code } => {
                 self.vt
@@ -382,4 +381,14 @@ impl Render for TerminalView {
         let _ = window;
         super::term_screen::render(self, cx)
     }
+}
+
+/// 从 POSIX 或 Windows 风格工作区路径中提取末尾目录名。
+fn workspace_label_of(workspace: &str) -> &str {
+    workspace
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("终端")
 }

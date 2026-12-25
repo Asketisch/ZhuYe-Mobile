@@ -30,6 +30,26 @@ pub(super) fn decide_file_back(saving: bool, dirty: bool) -> FileBackAction {
 }
 
 impl AppShell {
+    /// 解析外部深链；合法则打开添加设备页，格式非法时弹出错误轻提示（日志不打印原文以免泄露口令）。
+    pub(super) fn handle_raw_deep_link(
+        &mut self,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::platform::parse_deep_link(raw) {
+            Some(prefill) => self.open_deep_link(prefill, false, window, cx),
+            None => {
+                log::warn!("忽略格式无效的深链");
+                if let Some(app) = &self.app {
+                    app.update(cx, |app, cx| {
+                        app.toast(ToastLevel::Error, "无法识别该配对深链，请检查链接格式", cx)
+                    });
+                }
+            }
+        }
+    }
+
     /// 统一拦截顶栏返回与系统返回键：文件页保存中阻止退出，有未保存更改时弹窗确认。
     pub(super) fn request_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file_state = match self.stack.last() {

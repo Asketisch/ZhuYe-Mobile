@@ -18,7 +18,8 @@ pub enum ChatTarget {
         title: Option<String>,
     },
     /// 挂载桌面端台前 / 后台会话（`live=1`）。
-    /// `readonly` 为 true 表示桌面端正在查看另一台远端主机：只拉快照，不连会话流。
+    /// `readonly` 仅由 `slot == "remote"` 决定（桌面端正在查看另一台远端主机）：只拉快照，不连会话流；
+    /// 桌面端关闭 `allow_remote_write` 时仍保留会话流，由 `AppState::can_write` 动态控制写入与只读提示。
     Live {
         workspace: Option<String>,
         session_id: String,

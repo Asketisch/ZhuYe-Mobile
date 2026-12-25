@@ -233,7 +233,10 @@ pub(super) fn report_box(report: &ProbeReport, cx: &App) -> AnyElement {
     if !trust.is_empty() {
         pills.push(pill(trust.to_owned(), p.fg_3));
     }
-    pills.push(if status.allow_remote_write {
+    if !status.share_workspaces {
+        pills.push(pill("未共享工作区", p.warn));
+    }
+    pills.push(if status.share_workspaces && status.allow_remote_write {
         pill("可写入", p.ok)
     } else {
         pill("只读", p.warn)

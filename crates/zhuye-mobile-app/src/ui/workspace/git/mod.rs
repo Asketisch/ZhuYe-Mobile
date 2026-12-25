@@ -105,8 +105,8 @@ pub struct GitView {
     workspace: String,
     window: AnyWindowHandle,
     loaded: Option<Loaded>,
-    /// 展开了 diff 的文件路径。
-    expanded: HashSet<String>,
+    /// 展开了 diff 的条目键 `(staged, path)`，避免 `MM` 文件在暂存/未暂存两组冲突。
+    expanded: HashSet<(bool, String)>,
     message: Entity<TextareaState>,
     loading: bool,
     /// 暂存 / 提交等写操作进行中。
@@ -200,12 +200,12 @@ impl GitView {
                             this.app
                                 .update(cx, |app, cx| app.toast(ToastLevel::Error, msg, cx));
                         }
-                        this.expanded.retain(|path| {
+                        this.expanded.retain(|(staged, path)| {
                             loaded
                                 .status
                                 .entries
                                 .iter()
-                                .any(|entry| entry.path == *path)
+                                .any(|entry| entry.staged == *staged && entry.path == *path)
                         });
                         this.loaded = Some(loaded);
                     }
@@ -232,9 +232,10 @@ impl GitView {
         }
     }
 
-    fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.expanded.remove(path) {
-            self.expanded.insert(path.to_owned());
+    fn toggle(&mut self, staged: bool, path: &str, cx: &mut Context<Self>) {
+        let key = (staged, path.to_owned());
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
         }
         cx.notify();
     }

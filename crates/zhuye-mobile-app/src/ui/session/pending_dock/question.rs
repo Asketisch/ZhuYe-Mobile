@@ -13,18 +13,13 @@ use zhuye_mobile_core::{
 };
 use zhuye_protocol::{Answer, Question};
 
-use super::super::chat_view::Selection;
+use super::super::chat_view::{InputSubKey, Selection};
 use super::{BtnStyle, ChatView, ensure_input, on_plain_input_event};
 use crate::theme::{self, CONTROL_MIN_H};
 use crate::ui::keyed;
 
 /// 「自定义补充」输入框的占位文案。
 const CUSTOM_PLACEHOLDER: &str = "自定义补充（可选）";
-
-/// 第 `qi` 题的自定义输入在 `custom_inputs` 里的键。
-fn custom_key(request_id: &str, qi: usize) -> String {
-    format!("{request_id}:{qi}")
-}
 
 impl ChatView {
     /// 为每道题准备「自定义补充」输入框，并把作答状态补齐到题数。
@@ -49,16 +44,16 @@ impl ChatView {
                 .or_default()
                 .resize_with(count, Selection::default);
             for qi in 0..count {
-                let key = custom_key(&id, qi);
+                let key = (id.clone(), qi);
                 ensure_input(
                     &mut self.custom_inputs,
                     &mut self.input_subs,
-                    &key,
-                    &key,
+                    key,
+                    InputSubKey::QuestionCustom(id.clone(), qi),
                     window,
                     cx,
                     |window, cx| InputState::new(window, cx).placeholder(CUSTOM_PLACEHOLDER),
-                    on_plain_input_event,
+                    |this, ev, _, window, cx| on_plain_input_event(this, ev, window, cx),
                 );
             }
         }
@@ -214,7 +209,7 @@ impl ChatView {
                             }),
                     )
             }));
-        if let Some(input) = self.custom_inputs.get(&custom_key(request_id, qi)) {
+        if let Some(input) = self.custom_inputs.get(&(request_id.to_owned(), qi)) {
             block = block.child(
                 div()
                     .pt(px(2.0))
@@ -279,7 +274,7 @@ impl ChatView {
                     .unwrap_or_default();
                 let custom = self
                     .custom_inputs
-                    .get(&custom_key(request_id, qi))
+                    .get(&(request_id.to_owned(), qi))
                     .map(|input| input.read(cx).value().trim().to_owned())
                     .filter(|text| !text.is_empty());
                 Answer { selected, custom }

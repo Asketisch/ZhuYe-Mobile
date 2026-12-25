@@ -30,6 +30,15 @@ pub(super) fn should_reload_for_lag(
         && last_reload.is_none_or(|t| now.duration_since(t) >= LAG_RELOAD_COOLDOWN)
 }
 
+/// 刷新时是否需要重新执行 `open`：状态未知时无论是否远端只读都先拉 `/status` 与快照。
+pub(super) fn should_reopen_on_refresh(
+    status_known: bool,
+    link_failed: bool,
+    readonly: bool,
+) -> bool {
+    !status_known || (link_failed && !readonly)
+}
+
 impl ChatView {
     pub(super) fn sync_capabilities(&mut self, app: &Entity<AppState>, cx: &mut Context<Self>) {
         let state = app.read(cx);
@@ -254,13 +263,10 @@ impl ChatView {
             self.responded.remove(request_id.as_str());
             self.selections.remove(request_id.as_str());
             self.ask_inputs.remove(request_id.as_str());
-            self.input_subs.remove(request_id.as_str());
-            let prefix = format!("{request_id}:");
-            self.custom_inputs
-                .retain(|key, _| !key.starts_with(&prefix));
-            self.input_subs.retain(|key, _| !key.starts_with(&prefix));
+            self.custom_inputs.retain(|(id, _), _| id != request_id);
             self.deny_inputs.remove(request_id.as_str());
-            self.input_subs.remove(&format!("deny:{request_id}"));
+            self.input_subs
+                .retain(|key, _| key.request_id() != request_id.as_str());
         }
     }
 
@@ -339,7 +345,11 @@ impl ChatView {
     pub(crate) fn refresh(&mut self, user_initiated: bool, cx: &mut Context<Self>) {
         let app = self.app.clone();
         self.sync_capabilities(&app, cx);
-        if (!self.status_known || matches!(self.link, Link::Failed(_))) && !self.target.readonly() {
+        if should_reopen_on_refresh(
+            self.status_known,
+            matches!(self.link, Link::Failed(_)),
+            self.target.readonly(),
+        ) {
             self.open(cx);
             cx.notify();
             return;

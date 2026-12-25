@@ -37,37 +37,52 @@ async fn load(client: Arc<PeerClient>) -> Result<Loaded, MobileError> {
     // 只有能力关闭（或 404）时才按「空」降级，其余错误收集到 warnings 告知用户。
     let status = client.status().await?;
     let (bootstrap_res, live_res, workspaces_res) = futures::join!(
-        client.bootstrap(),
-        client.live_sessions(),
-        client.workspaces()
+        async {
+            if status.mobile_web_enabled {
+                Some(client.bootstrap().await)
+            } else {
+                None
+            }
+        },
+        async {
+            if status.mobile_web_enabled {
+                Some(client.live_sessions().await)
+            } else {
+                None
+            }
+        },
+        async {
+            if status.share_workspaces {
+                Some(client.workspaces().await)
+            } else {
+                None
+            }
+        },
     );
     let mut warnings = Vec::new();
     let bootstrap = match bootstrap_res {
-        Ok(b) => Some(b),
-        Err(MobileError::Http { status: 404, .. }) if !status.mobile_web_enabled => None,
-        Err(e) if status.mobile_web_enabled => {
+        Some(Ok(b)) => Some(b),
+        Some(Err(e)) => {
             warnings.push(format!("桌面端摘要读取失败：{e}"));
             None
         }
-        Err(_) => None,
+        None => None,
     };
     let live = match live_res {
-        Ok(v) => v,
-        Err(MobileError::Http { status: 404, .. }) if !status.mobile_web_enabled => Vec::new(),
-        Err(e) if status.mobile_web_enabled => {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => {
             warnings.push(format!("实时会话读取失败：{e}"));
             Vec::new()
         }
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     let workspaces = match workspaces_res {
-        Ok(v) => v,
-        Err(MobileError::Http { status: 404, .. }) if !status.share_workspaces => Vec::new(),
-        Err(e) if status.share_workspaces => {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => {
             warnings.push(format!("工作区列表读取失败：{e}"));
             Vec::new()
         }
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     Ok(Loaded {
         status,
@@ -269,7 +284,8 @@ impl PeerDetailView {
                             .into_iter()
                             .filter(|s| !known.contains(&s.session_id))
                             .collect::<Vec<_>>();
-                        this.history_has_more = history_has_more(batch_len);
+                        // 若整页都是已见过的会话（例如服务端忽略 offset 或发生重复分页），停止继续显示「加载更多」。
+                        this.history_has_more = history_has_more_after_page(batch_len, fresh.len());
                         this.history.extend(fresh);
                     }
                     Err(e) => this.app.update(cx, |app, cx| app.toast_error(&e, cx)),
@@ -369,6 +385,11 @@ impl Render for PeerDetailView {
 /// 一批拉满 [`HISTORY_LIMIT`] 才认为后面可能还有更多（服务端没回总数）。
 fn history_has_more(batch_len: usize) -> bool {
     batch_len >= HISTORY_LIMIT
+}
+
+/// 翻页拉满 [`HISTORY_LIMIT`] 且至少新增 1 条会话 ID 时，才认为后面仍有更多。
+fn history_has_more_after_page(batch_len: usize, fresh_len: usize) -> bool {
+    history_has_more(batch_len) && fresh_len > 0
 }
 
 #[cfg(test)]

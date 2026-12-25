@@ -109,14 +109,16 @@ pub(super) fn entry_row(
         .map(|loaded| sections_for(&loaded.diffs, &entry.path))
         .unwrap_or_default();
     let has_diff = !diffs.is_empty();
-    let expanded = view.expanded.contains(&entry.path);
+    let staged = entry.staged;
+    let row_key = format!("{}:{}", u8::from(staged), entry.path);
+    let expanded = view.expanded.contains(&(staged, entry.path.clone()));
     let title = match entry.old_path.as_deref() {
         Some(old) if !old.is_empty() => format!("{old} → {}", entry.path),
         _ => entry.path.clone(),
     };
-    let staged = entry.staged;
     let toggle_path = entry.path.clone();
     let stage_path = entry.path.clone();
+    let stage_key = row_key.clone();
     div()
         .w_full()
         .flex()
@@ -131,7 +133,7 @@ pub(super) fn entry_row(
                 .py(px(6.0))
                 .child(
                     div()
-                        .id(keyed("git-entry", entry.path.clone()))
+                        .id(keyed("git-entry", row_key))
                         .flex_1()
                         .min_w_0()
                         .flex()
@@ -141,7 +143,11 @@ pub(super) fn entry_row(
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .hover(|style| style.bg(p.surface_2))
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_path, cx)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle(staged, &toggle_path, cx)
+                            }),
+                        )
                         .child(pill(code, color))
                         .child(
                             div()
@@ -196,7 +202,7 @@ pub(super) fn entry_row(
                 )
                 .when(writable, |d| {
                     d.child(
-                        Button::new(keyed("git-stage", stage_path.clone()))
+                        Button::new(keyed("git-stage", stage_key))
                             .ghost()
                             .xsmall()
                             .label(if staged { "取消" } else { "暂存" })
@@ -209,7 +215,7 @@ pub(super) fn entry_row(
         )
         .when(expanded, |d| {
             d.child(div().px(px(10.0)).pb(px(10.0)).child(if has_diff {
-                diff_panel(&entry.path, &diffs, mono)
+                diff_panel(staged, &entry.path, &diffs, mono)
             } else {
                 div()
                     .px(px(6.0))
@@ -226,7 +232,12 @@ pub(super) fn entry_row(
 const MAX_DIFF_LINES: usize = 500;
 
 /// 凹陷 `#151514` Diff 面板：增删行 14% 柔和底色，12px 等宽字体与横向滚动。
-fn diff_panel(path: &str, sections: &[&FileDiff], mono: gpui::SharedString) -> AnyElement {
+fn diff_panel(
+    staged: bool,
+    path: &str,
+    sections: &[&FileDiff],
+    mono: gpui::SharedString,
+) -> AnyElement {
     let p = theme::palette();
     let all_lines: Vec<_> = sections
         .iter()
@@ -285,7 +296,7 @@ fn diff_panel(path: &str, sections: &[&FileDiff], mono: gpui::SharedString) -> A
         .overflow_hidden()
         .child(
             div()
-                .id(keyed("git-diff", path.to_owned()))
+                .id(keyed("git-diff", format!("{}:{}", u8::from(staged), path)))
                 .w_full()
                 .py(px(6.0))
                 .font_family(mono)

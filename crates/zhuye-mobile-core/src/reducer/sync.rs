@@ -16,11 +16,15 @@ use std::collections::{HashSet, VecDeque};
 
 use zhuye_protocol::{Event, EventMsg};
 
-use super::chat_model::{ChatItem, ChatModel, Role};
+use super::chat_model::{ChatItem, ChatModel, Role, is_stream_lagged_event};
 use crate::protocol::SessionSnapshot;
 
 /// 拉快照期间最多缓冲的事件数；连续 delta 会先就地合并，正常不会触及上限。
 pub(super) const MAX_BUFFERED_EVENTS: usize = 512;
+/// 单条合并 delta 事件允许的最大字节数（512 KiB），防止单个缓冲项无限膨胀。
+pub(super) const MAX_BUFFERED_DELTA_BYTES: usize = 512 * 1024;
+/// 拉快照期间全部缓冲 delta 合计允许的最大字节数（2 MiB）。
+pub(super) const MAX_BUFFERED_BYTES: usize = 2 * 1024 * 1024;
 /// 最多追踪的本地乐观提交数。
 const MAX_LOCAL_INPUTS: usize = 64;
 /// 裁剪快照锚点最多取发送前连续的权威消息条数。
@@ -57,6 +61,7 @@ pub struct SyncOutcome {
 pub struct SnapshotSync {
     buffering: bool,
     buffered: VecDeque<Event>,
+    buffered_bytes: usize,
     pending_local: VecDeque<LocalInput>,
     /// 当前 `model.items` 中由本地乐观输入插入的行下标（快照重置前只追加不移位）。
     local_indices: HashSet<usize>,
@@ -76,10 +81,16 @@ impl SnapshotSync {
         self.buffered.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
+
     /// 开始一次在途快照请求：之后到达的实时事件先缓冲，等快照返回后统一合并。
     pub fn begin_snapshot(&mut self) {
         self.buffering = true;
         self.buffered.clear();
+        self.buffered_bytes = 0;
     }
 
     /// 记录一次本地乐观发送：先立即上屏并记住 ID，避免快照返回时被清空或重复回显。
@@ -120,7 +131,7 @@ impl SnapshotSync {
         }
     }
 
-    /// 处理一条实时事件。缓冲态下入队（合并连续 delta）；溢出时自动 flush 回退为纯流模式。
+    /// 处理一条实时事件。缓冲态下入队（合并连续 delta 并受字节上限约束）；溢出时自动 flush 回退为纯流模式。
     pub fn on_event(&mut self, model: &mut ChatModel, ev: Event) -> SyncOutcome {
         if self.buffering {
             if is_metadata(&ev.msg) {
@@ -130,16 +141,27 @@ impl SnapshotSync {
                     ..Default::default()
                 };
             }
-            if !try_coalesce_delta(&mut self.buffered, &ev) {
-                if self.buffered.len() >= MAX_BUFFERED_EVENTS {
-                    let mut outcome = self.abort_snapshot(model);
-                    let extra = self.apply_live(model, &ev);
-                    outcome.resolved_ids.extend(extra.resolved_ids);
-                    outcome.overflowed = true;
-                    return outcome;
-                }
-                self.buffered.push_back(ev);
+            let delta_bytes = delta_len(&ev.msg);
+            if self.buffered_bytes.saturating_add(delta_bytes) > MAX_BUFFERED_BYTES {
+                let mut outcome = self.abort_snapshot(model);
+                let extra = self.apply_live(model, &ev);
+                outcome.resolved_ids.extend(extra.resolved_ids);
+                outcome.overflowed = true;
+                return outcome;
             }
+            if try_coalesce_delta(&mut self.buffered, &ev) {
+                self.buffered_bytes = self.buffered_bytes.saturating_add(delta_bytes);
+                return SyncOutcome::default();
+            }
+            if self.buffered.len() >= MAX_BUFFERED_EVENTS {
+                let mut outcome = self.abort_snapshot(model);
+                let extra = self.apply_live(model, &ev);
+                outcome.resolved_ids.extend(extra.resolved_ids);
+                outcome.overflowed = true;
+                return outcome;
+            }
+            self.buffered_bytes = self.buffered_bytes.saturating_add(delta_bytes);
+            self.buffered.push_back(ev);
             return SyncOutcome::default();
         }
         self.apply_live(model, &ev)
@@ -171,6 +193,7 @@ impl SnapshotSync {
         snap: &SessionSnapshot,
     ) -> SyncOutcome {
         self.buffering = false;
+        self.buffered_bytes = 0;
         let buffered = std::mem::take(&mut self.buffered);
         model.apply_snapshot(snap);
         self.local_indices.clear();
@@ -206,22 +229,36 @@ impl SnapshotSync {
         }
         self.pending_local = still_pending;
 
-        let in_flight_empty = snap.in_flight().is_none_or(|p| {
+        let in_flight = snap.in_flight();
+        let in_flight_empty = in_flight.as_ref().is_none_or(|p| {
             p.thinking_text.trim().is_empty()
                 && p.assistant_text.trim().is_empty()
                 && p.tool_calls.is_empty()
         });
+        let snap_tool_ids: HashSet<String> = in_flight
+            .as_ref()
+            .map(|p| p.tool_calls.iter().map(|c| c.call_id.clone()).collect())
+            .unwrap_or_default();
         let mut saw_new_turn = false;
         let mut resolved_ids = Vec::new();
         for ev in buffered {
-            if is_metadata(&ev.msg) {
+            // 快照本身即重新同步结果，跳过缓冲期内收到的过期 lag 提示避免误导用户。
+            if is_metadata(&ev.msg) || is_stream_lagged_event(&ev) {
                 continue;
             }
             if matches!(ev.msg, EventMsg::TurnStarted(_)) {
                 saw_new_turn = true;
             }
             if is_delta(&ev.msg) && !saw_new_turn && !in_flight_empty {
-                continue;
+                // 仅跳过快照在途预览已涵盖的工具增量，避免丢弃快照采集后新启动工具的 delta。
+                let skip_delta = match &ev.msg {
+                    EventMsg::ToolCallArgsDelta(d) => snap_tool_ids.contains(&d.call_id),
+                    EventMsg::ToolCallOutputDelta(d) => snap_tool_ids.contains(&d.call_id),
+                    _ => true,
+                };
+                if skip_delta {
+                    continue;
+                }
             }
             let out = self.apply_live(model, &ev);
             resolved_ids.extend(out.resolved_ids);
@@ -236,6 +273,7 @@ impl SnapshotSync {
     /// 快照请求失败或被取消：退出缓冲态并按原顺序应用全部缓冲事件，不丢增量。
     pub fn abort_snapshot(&mut self, model: &mut ChatModel) -> SyncOutcome {
         self.buffering = false;
+        self.buffered_bytes = 0;
         let buffered = std::mem::take(&mut self.buffered);
         let mut applied = false;
         let mut resolved_ids = Vec::new();
@@ -265,6 +303,9 @@ fn reconcile_status(
     item: &LocalInput,
 ) -> ReconcileStatus {
     if !records_truncated || item.anchor_tail.is_empty() {
+        // 快照被裁剪且发送前无任何权威消息锚点（例如首条发送或历史全为工具记录）时，
+        // 保守退回按 `expected_rank` 的同文本计数对账；若服务端恰好已存在足够多的同文本旧消息，
+        // 会提前视为已确认以免重复；否则保留乐观气泡直到回显或后续带锚点快照消除。
         return if count_user_text(snap_items, &item.text) >= item.expected_rank {
             ReconcileStatus::Confirmed
         } else {
@@ -307,28 +348,44 @@ fn is_delta(msg: &EventMsg) -> bool {
     )
 }
 
-/// 合并队尾同类型流式增量，避免高速吐字占满缓冲队列。
+fn delta_len(msg: &EventMsg) -> usize {
+    match msg {
+        EventMsg::AgentMessageDelta(d) => d.delta.len(),
+        EventMsg::ThinkingDelta(d) => d.delta.len(),
+        EventMsg::ToolCallArgsDelta(d) => d.delta.len(),
+        EventMsg::ToolCallOutputDelta(d) => d.delta.len(),
+        _ => 0,
+    }
+}
+
+/// 合并队尾同类型流式增量，同时受 `MAX_BUFFERED_DELTA_BYTES` 单条字节上限约束。
 fn try_coalesce_delta(queue: &mut VecDeque<Event>, ev: &Event) -> bool {
     let Some(last) = queue.back_mut() else {
         return false;
     };
+    let fits =
+        |prev: &str, cur: &str| prev.len().saturating_add(cur.len()) <= MAX_BUFFERED_DELTA_BYTES;
     match (&mut last.msg, &ev.msg) {
-        (EventMsg::AgentMessageDelta(prev), EventMsg::AgentMessageDelta(cur)) => {
+        (EventMsg::AgentMessageDelta(prev), EventMsg::AgentMessageDelta(cur))
+            if fits(&prev.delta, &cur.delta) =>
+        {
             prev.delta.push_str(&cur.delta);
             true
         }
-        (EventMsg::ThinkingDelta(prev), EventMsg::ThinkingDelta(cur)) => {
+        (EventMsg::ThinkingDelta(prev), EventMsg::ThinkingDelta(cur))
+            if fits(&prev.delta, &cur.delta) =>
+        {
             prev.delta.push_str(&cur.delta);
             true
         }
         (EventMsg::ToolCallArgsDelta(prev), EventMsg::ToolCallArgsDelta(cur))
-            if prev.call_id == cur.call_id =>
+            if prev.call_id == cur.call_id && fits(&prev.delta, &cur.delta) =>
         {
             prev.delta.push_str(&cur.delta);
             true
         }
         (EventMsg::ToolCallOutputDelta(prev), EventMsg::ToolCallOutputDelta(cur))
-            if prev.call_id == cur.call_id =>
+            if prev.call_id == cur.call_id && fits(&prev.delta, &cur.delta) =>
         {
             prev.delta.push_str(&cur.delta);
             true

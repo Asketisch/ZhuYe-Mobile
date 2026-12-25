@@ -7,6 +7,7 @@ mod apply;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use apply::append_capped;
 use serde::Serialize;
 use serde_json::Value;
 use zhuye_protocol::{AbortReason, Event, EventMsg};
@@ -79,6 +80,11 @@ fn abort_reason_label(reason: &AbortReason) -> String {
 }
 
 const MAX_SEEN_SUBMISSIONS: usize = 1024;
+/// 单条流式消息或思考块在内存中的最大字节数（1 MiB），超出后按 UTF-8 边界截断。
+pub(super) const MAX_STREAM_TEXT_BYTES: usize = 1024 * 1024;
+/// 单条工具调用参数或输出流式追加的最大字节数（512 KiB）。
+pub(super) const MAX_TOOL_STREAM_BYTES: usize = 512 * 1024;
+pub(super) const STREAM_TRUNCATED_SUFFIX: &str = "\n…（内容过长，已截断）";
 
 /// 聊天模型；每次变更 `revision` 自增，供界面层做廉价的脏检查。
 #[derive(Debug, Clone, PartialEq)]
@@ -172,12 +178,14 @@ impl ChatModel {
                 }
             }
             EventMsg::ThinkingDelta(e) => {
+                let len_before = self.items.len();
                 let slot = self.thinking_slot();
-                self.append_text(slot, &e.delta);
+                changed = self.append_text(slot, &e.delta) || self.items.len() != len_before;
             }
             EventMsg::AgentMessageDelta(e) => {
+                let len_before = self.items.len();
                 let slot = self.assistant_slot();
-                self.append_text(slot, &e.delta);
+                changed = self.append_text(slot, &e.delta) || self.items.len() != len_before;
             }
             EventMsg::AgentMessage(e) => {
                 match self.stream_msg {
@@ -194,8 +202,8 @@ impl ChatModel {
             EventMsg::ToolCallArgsDelta(e) => {
                 if let Some(slot) = self.tool_nodes.get(&e.call_id).copied()
                     && let Some(ChatItem::ToolCall { args, .. }) = self.items.get_mut(slot)
+                    && append_capped(args, &e.delta, MAX_TOOL_STREAM_BYTES)
                 {
-                    args.push_str(&e.delta);
                     self.touched.push(slot);
                 } else {
                     changed = false;
@@ -204,8 +212,8 @@ impl ChatModel {
             EventMsg::ToolCallOutputDelta(e) => {
                 if let Some(slot) = self.tool_nodes.get(&e.call_id).copied()
                     && let Some(ChatItem::ToolCall { output, .. }) = self.items.get_mut(slot)
+                    && append_capped(output, &e.delta, MAX_TOOL_STREAM_BYTES)
                 {
-                    output.push_str(&e.delta);
                     self.touched.push(slot);
                 } else {
                     changed = false;

@@ -55,7 +55,7 @@ gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "e6d
 
 # ── ZhuYe 会话线协议（Submission / Op / Event / SessionInfo / RolloutRecord）──
 # 上游包名为 `protocol`（lib 名 `zhuye_protocol`），与 ZhuYe-Plugins 的引用方式一致。
-zhuye-protocol = { git = "https://github.com/Asketisch/ZhuYe.git", rev = "948c2ea81278bdb3906126b21ef872acfb729ad9", package = "protocol" }
+zhuye-protocol = { git = "https://github.com/Asketisch/ZhuYe.git", rev = "cf32c7a05cd5c02c6dab9880339392fa83f6d35e", package = "protocol" }
 
 # ── 网络与异步 ──
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }

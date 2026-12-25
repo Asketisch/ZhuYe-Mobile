@@ -60,6 +60,8 @@ fn build_client() -> Result<reqwest::Client, MobileError> {
     reqwest::Client::builder()
         // 对端只会是用户配置的 Tailscale / 局域网地址，与上游一致不走系统 HTTP 代理。
         .no_proxy()
+        // 禁止自动跟随重定向，防止异常对端将 Authorization Bearer 口令转发至第三方地址。
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("zhuye-mobile/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -101,6 +103,23 @@ impl PeerClient {
         if to_ws_base_url(base_url).is_none() {
             return Err(MobileError::InvalidInput(
                 "桌面端地址必须以 http:// 或 https:// 开头".into(),
+            ));
+        }
+        let parsed = url::Url::parse(base_url)
+            .map_err(|_| MobileError::InvalidInput("无效的桌面端地址".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(MobileError::InvalidInput(
+                "桌面端地址缺少有效主机名或 IP".into(),
+            ));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(MobileError::InvalidInput(
+                "桌面端地址不能包含用户名或密码".into(),
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(MobileError::InvalidInput(
+                "桌面端地址不能包含查询参数或片段".into(),
             ));
         }
         Ok(Self {

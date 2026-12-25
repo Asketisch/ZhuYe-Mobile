@@ -59,7 +59,9 @@ impl PeerDetailView {
             } else {
                 format!("{} · {}", session.model, session.workspace)
             };
-            let readonly = session.readonly || session.slot == "remote";
+            // 桌面端会把 `!allow_remote_write` 也折叠进 `session.readonly`；
+            // 这里只将 `slot == "remote"` 视为非流式远端镜像只读会话，让普通会话在只读模式下仍能连接 WS 实时流。
+            let readonly = is_remote_readonly(&session.slot);
             list = list.child(session_row(
                 keyed("live", session_id.clone()),
                 title.clone().unwrap_or_else(|| session_id.clone()),
@@ -233,4 +235,9 @@ fn session_row(
 /// 没有标题的历史会话用 id 的前 8 位代替。
 fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
+}
+
+/// 仅桌面端远端镜像槽位（`slot == "remote"`）视为非流式只读会话。
+pub(super) fn is_remote_readonly(slot: &str) -> bool {
+    slot == "remote"
 }

@@ -28,6 +28,8 @@ const CMD_CHANNEL_CAP: usize = 128;
 const EVENT_CHANNEL_CAP: usize = 256;
 /// 界面消费跟不上时，在任务内合并连续输出的最大字节数；超限后主动断开防止 OOM。
 const MAX_BACKLOG_BYTES: usize = 512 * 1024;
+/// 终态事件与尾部刷新发送超时：防止接收端停止消费时流任务永久阻塞。
+const TERMINAL_SEND_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// 界面层发给终端流的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,8 +122,8 @@ impl PtyStream {
             Err(e) => {
                 let msg = e.to_string();
                 runtime.spawn_detached("pty-stream-err", async move {
-                    let _ = ev_tx.send(PtyEvent::Error(msg)).await;
-                    let _ = ev_tx.send(PtyEvent::Closed).await;
+                    send_terminal_event(&ev_tx, PtyEvent::Error(msg)).await;
+                    send_terminal_event(&ev_tx, PtyEvent::Closed).await;
                 });
                 return Self {
                     cmd_tx,
@@ -194,13 +196,13 @@ async fn run_loop(
     .await;
     let ws = match connected {
         Err(_) => {
-            let _ = ev.send(PtyEvent::Error("连接超时（>10s）".into())).await;
-            let _ = ev.send(PtyEvent::Closed).await;
+            send_terminal_event(&ev, PtyEvent::Error("连接超时（>10s）".into())).await;
+            send_terminal_event(&ev, PtyEvent::Closed).await;
             return;
         }
         Ok(Err(e)) => {
-            let _ = ev.send(PtyEvent::Error(describe_ws_error(e))).await;
-            let _ = ev.send(PtyEvent::Closed).await;
+            send_terminal_event(&ev, PtyEvent::Error(describe_ws_error(e))).await;
+            send_terminal_event(&ev, PtyEvent::Closed).await;
             return;
         }
         Ok(Ok((ws, _))) => ws,
@@ -266,13 +268,12 @@ async fn run_loop(
                         }
                         WsPtyFrame::Exit { code } => {
                             flush_decoder(&mut decoder, &mut backlog, &ev).await;
-                            let _ = ev.send(PtyEvent::Exit { code }).await;
+                            send_terminal_event(&ev, PtyEvent::Exit { code }).await;
                             break;
                         }
                         WsPtyFrame::Error { msg } => {
                             flush_decoder(&mut decoder, &mut backlog, &ev).await;
-                            let _ = ev
-                                .send(PtyEvent::Error(translate_server_message(&msg)))
+                            send_terminal_event(&ev, PtyEvent::Error(translate_server_message(&msg)))
                                 .await;
                             break;
                         }
@@ -290,14 +291,14 @@ async fn run_loop(
                     flush_decoder(&mut decoder, &mut backlog, &ev).await;
                     let reason = describe_ws_error(e);
                     log::info!("终端流中断：{reason}");
-                    let _ = ev.send(PtyEvent::Error(reason)).await;
+                    send_terminal_event(&ev, PtyEvent::Error(reason)).await;
                     break;
                 }
             },
             _ = ping.tick() => {
                 if last_rx.elapsed() >= PONG_TIMEOUT {
                     flush_decoder(&mut decoder, &mut backlog, &ev).await;
-                    let _ = ev.send(PtyEvent::Error("连接心跳超时".into())).await;
+                    send_terminal_event(&ev, PtyEvent::Error("连接心跳超时".into())).await;
                     break;
                 }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -307,7 +308,12 @@ async fn run_loop(
             }
         }
     }
-    let _ = ev.send(PtyEvent::Closed).await;
+    send_terminal_event(&ev, PtyEvent::Closed).await;
+}
+
+/// 发送终态事件或退出前输出；若界面停止消费导致通道持续满载，超时后放弃避免任务永久挂起。
+async fn send_terminal_event(ev: &mpsc::Sender<PtyEvent>, event: PtyEvent) {
+    let _ = tokio::time::timeout(TERMINAL_SEND_TIMEOUT, ev.send(event)).await;
 }
 
 /// 尝试发送输出；队列暂满时合并进限额 `backlog`，超过上限则返回 `false` 通知上层断开。
@@ -352,12 +358,12 @@ async fn flush_decoder(
     ev: &mpsc::Sender<PtyEvent>,
 ) {
     let tail = decoder.flush();
-    if !tail.is_empty() {
+    if !tail.is_empty() && backlog.len().saturating_add(tail.len()) <= MAX_BACKLOG_BYTES {
         backlog.push_str(&tail);
     }
     if !backlog.is_empty() && backlog.len() <= MAX_BACKLOG_BYTES {
         let pending = std::mem::take(backlog);
-        let _ = ev.send(PtyEvent::Output(pending)).await;
+        send_terminal_event(ev, PtyEvent::Output(pending)).await;
     }
 }
 

@@ -243,6 +243,7 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
     {
+        let _ = text;
         Err("当前平台不支持写入剪贴板".into())
     }
 }

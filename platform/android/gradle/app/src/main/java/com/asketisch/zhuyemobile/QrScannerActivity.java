@@ -83,16 +83,18 @@ public class QrScannerActivity extends Activity {
     private FrameLayout mRoot;
 
     private HandlerThread mCameraThread;
-    private Handler mCameraHandler;
+    private volatile Handler mCameraHandler;
     private CameraDevice mCameraDevice;
     private CameraCaptureSession mCaptureSession;
     private CaptureRequest.Builder mPreviewBuilder;
+    private Surface mPreviewSurface;
     private ImageReader mImageReader;
-    private Size mPreviewSize;
+    private volatile Size mPreviewSize;
     private String mCameraId;
-    private int mSensorOrientation = 90;
+    private volatile int mSensorOrientation = 90;
     private boolean mHasFlash = false;
     private boolean mTorchOn = false;
+    private boolean mCameraOpening = false;
     private boolean mRequestedPermission = false;
     private int mFrameCount = 0;
     private byte[] mYBuffer;
@@ -351,6 +353,9 @@ public class QrScannerActivity extends Activity {
         if (mCameraThread == null) {
             return;
         }
+        synchronized (mCameraLock) {
+            mCameraHandler = null;
+        }
         mCameraThread.quitSafely();
         try {
             mCameraThread.join(500);
@@ -358,30 +363,50 @@ public class QrScannerActivity extends Activity {
             Thread.currentThread().interrupt();
         }
         mCameraThread = null;
-        mCameraHandler = null;
     }
 
     private void openCamera(int viewWidth, int viewHeight) {
-        if (mCameraDevice != null || mFinished.get() || mCameraHandler == null) {
-            return;
+        Handler handler;
+        synchronized (mCameraLock) {
+            if (mCameraDevice != null || mCameraOpening || mFinished.get() || mCameraHandler == null) {
+                return;
+            }
+            handler = mCameraHandler;
+            mCameraOpening = true;
         }
         CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
         if (manager == null) {
+            synchronized (mCameraLock) {
+                mCameraOpening = false;
+            }
             finishWithResult(STATUS_ERROR, "无法访问相机服务");
             return;
         }
+        if (!handler.post(() -> openCameraOnHandler(manager, handler, viewWidth, viewHeight))) {
+            synchronized (mCameraLock) {
+                mCameraOpening = false;
+            }
+        }
+    }
+
+    private void openCameraOnHandler(CameraManager manager, Handler handler, int viewWidth, int viewHeight) {
+        synchronized (mCameraLock) {
+            if (mCameraHandler != handler || mCameraDevice != null || mFinished.get()) {
+                mCameraOpening = false;
+                return;
+            }
+        }
         try {
-            mCameraId = selectCameraId(manager);
-            if (mCameraId == null) {
+            String cameraId = selectCameraId(manager);
+            if (cameraId == null) {
                 finishWithResult(STATUS_ERROR, "当前设备没有可用的摄像头");
                 return;
             }
-            CameraCharacteristics chars = manager.getCameraCharacteristics(mCameraId);
+            CameraCharacteristics chars = manager.getCameraCharacteristics(cameraId);
             Integer orient = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            mSensorOrientation = orient != null ? orient : 90;
+            int sensorOrientation = orient != null ? orient : 90;
             Boolean flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
-            mHasFlash = Boolean.TRUE.equals(flash);
-            runOnUiThread(() -> mTorchButton.setVisibility(mHasFlash ? View.VISIBLE : View.GONE));
+            boolean hasFlash = Boolean.TRUE.equals(flash);
 
             StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
@@ -395,18 +420,34 @@ public class QrScannerActivity extends Activity {
                 return;
             }
             Size decodeSize = chooseTargetSize(yuvSizes, 1280, 720);
-            mPreviewSize = chooseTargetSize(previewSizes, 1280, 720);
+            Size previewSize = chooseTargetSize(previewSizes, 1280, 720);
 
-            mImageReader = ImageReader.newInstance(
+            ImageReader reader = ImageReader.newInstance(
                     decodeSize.getWidth(), decodeSize.getHeight(), ImageFormat.YUV_420_888, 2);
-            mImageReader.setOnImageAvailableListener(this::onImageAvailable, mCameraHandler);
-
+            reader.setOnImageAvailableListener(this::onImageAvailable, handler);
+            synchronized (mCameraLock) {
+                if (mCameraHandler != handler || mFinished.get()) {
+                    reader.close();
+                    mCameraOpening = false;
+                    return;
+                }
+                mCameraId = cameraId;
+                mSensorOrientation = sensorOrientation;
+                mHasFlash = hasFlash;
+                mPreviewSize = previewSize;
+                if (mImageReader != null) {
+                    mImageReader.close();
+                }
+                mImageReader = reader;
+            }
+            runOnUiThread(() -> mTorchButton.setVisibility(hasFlash ? View.VISIBLE : View.GONE));
             configureTransform(viewWidth, viewHeight);
-            manager.openCamera(mCameraId, new CameraDevice.StateCallback() {
+            manager.openCamera(cameraId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice camera) {
                     synchronized (mCameraLock) {
-                        if (mFinished.get()) {
+                        mCameraOpening = false;
+                        if (mFinished.get() || mCameraHandler != handler) {
                             camera.close();
                             return;
                         }
@@ -418,6 +459,7 @@ public class QrScannerActivity extends Activity {
                 @Override
                 public void onDisconnected(CameraDevice camera) {
                     synchronized (mCameraLock) {
+                        mCameraOpening = false;
                         camera.close();
                         if (mCameraDevice == camera) {
                             mCameraDevice = null;
@@ -428,6 +470,7 @@ public class QrScannerActivity extends Activity {
                 @Override
                 public void onError(CameraDevice camera, int error) {
                     synchronized (mCameraLock) {
+                        mCameraOpening = false;
                         camera.close();
                         if (mCameraDevice == camera) {
                             mCameraDevice = null;
@@ -435,10 +478,16 @@ public class QrScannerActivity extends Activity {
                     }
                     finishWithResult(STATUS_ERROR, "打开相机失败（错误码 " + error + "）");
                 }
-            }, mCameraHandler);
+            }, handler);
         } catch (SecurityException e) {
-            showPermissionDeniedPanel();
+            synchronized (mCameraLock) {
+                mCameraOpening = false;
+            }
+            runOnUiThread(this::showPermissionDeniedPanel);
         } catch (CameraAccessException e) {
+            synchronized (mCameraLock) {
+                mCameraOpening = false;
+            }
             finishWithResult(STATUS_ERROR, "打开相机失败：" + e.getMessage());
         }
     }
@@ -477,57 +526,111 @@ public class QrScannerActivity extends Activity {
     private void createPreviewSession() {
         CameraDevice camera;
         ImageReader reader;
+        Handler handler;
         synchronized (mCameraLock) {
             camera = mCameraDevice;
             reader = mImageReader;
+            handler = mCameraHandler;
         }
-        if (camera == null || reader == null || !mTextureView.isAvailable()) {
+        if (camera == null || reader == null || handler == null || !mTextureView.isAvailable()) {
             return;
         }
         SurfaceTexture texture = mTextureView.getSurfaceTexture();
-        if (texture == null || mPreviewSize == null) {
+        Size previewSize = mPreviewSize;
+        if (texture == null || previewSize == null) {
             return;
         }
-        texture.setDefaultBufferSize(mPreviewSize.getWidth(), mPreviewSize.getHeight());
+        texture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
         Surface previewSurface = new Surface(texture);
+        Surface oldSurface;
+        synchronized (mCameraLock) {
+            if (mCameraDevice != camera || mCameraHandler != handler || mFinished.get()) {
+                previewSurface.release();
+                return;
+            }
+            oldSurface = mPreviewSurface;
+            mPreviewSurface = previewSurface;
+        }
+        if (oldSurface != null) {
+            try {
+                oldSurface.release();
+            } catch (Exception ignored) {
+            }
+        }
         Surface readerSurface = reader.getSurface();
         try {
-            mPreviewBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            mPreviewBuilder.addTarget(previewSurface);
-            mPreviewBuilder.addTarget(readerSurface);
-            mPreviewBuilder.set(CaptureRequest.CONTROL_AF_MODE,
+            CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            builder.addTarget(previewSurface);
+            builder.addTarget(readerSurface);
+            builder.set(CaptureRequest.CONTROL_AF_MODE,
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-            mPreviewBuilder.set(CaptureRequest.CONTROL_AE_MODE,
+            builder.set(CaptureRequest.CONTROL_AE_MODE,
                     CaptureRequest.CONTROL_AE_MODE_ON);
+            synchronized (mCameraLock) {
+                if (mCameraDevice != camera || mCameraHandler != handler || mFinished.get()) {
+                    releasePreviewSurface(previewSurface);
+                    return;
+                }
+                mPreviewBuilder = builder;
+            }
 
             camera.createCaptureSession(
                     Arrays.asList(previewSurface, readerSurface),
                     new CameraCaptureSession.StateCallback() {
                         @Override
                         public void onConfigured(CameraCaptureSession session) {
+                            CaptureRequest.Builder activeBuilder;
+                            Handler activeHandler;
                             synchronized (mCameraLock) {
-                                if (mCameraDevice != camera || mFinished.get()) {
+                                if (mCameraDevice != camera || mFinished.get() || mCameraHandler == null) {
                                     session.close();
                                     return;
                                 }
                                 mCaptureSession = session;
+                                activeBuilder = mPreviewBuilder;
+                                activeHandler = mCameraHandler;
+                            }
+                            if (activeBuilder == null || activeHandler == null) {
+                                return;
                             }
                             try {
-                                session.setRepeatingRequest(mPreviewBuilder.build(), null, mCameraHandler);
+                                session.setRepeatingRequest(activeBuilder.build(), null, activeHandler);
                             } catch (CameraAccessException e) {
                                 Log.w(TAG, "启动相机预览失败", e);
+                                releasePreviewSurface(previewSurface);
                                 finishWithResult(STATUS_ERROR, "启动相机预览失败");
                             }
                         }
 
                         @Override
                         public void onConfigureFailed(CameraCaptureSession session) {
+                            releasePreviewSurface(previewSurface);
                             finishWithResult(STATUS_ERROR, "配置相机会话失败");
                         }
                     },
-                    mCameraHandler);
+                    handler);
         } catch (CameraAccessException e) {
+            releasePreviewSurface(previewSurface);
             finishWithResult(STATUS_ERROR, "创建相机预览失败");
+        }
+    }
+
+    private void releasePreviewSurface(Surface surface) {
+        if (surface == null) {
+            return;
+        }
+        boolean owned;
+        synchronized (mCameraLock) {
+            owned = (mPreviewSurface == surface);
+            if (owned) {
+                mPreviewSurface = null;
+            }
+        }
+        if (owned) {
+            try {
+                surface.release();
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -593,19 +696,29 @@ public class QrScannerActivity extends Activity {
 
     private void toggleTorch() {
         CameraCaptureSession session;
+        CaptureRequest.Builder builder;
+        Handler handler;
+        boolean nextTorch;
         synchronized (mCameraLock) {
             session = mCaptureSession;
+            builder = mPreviewBuilder;
+            handler = mCameraHandler;
+            if (!mHasFlash || builder == null || session == null || handler == null) {
+                return;
+            }
+            nextTorch = !mTorchOn;
         }
-        if (!mHasFlash || mPreviewBuilder == null || session == null || mCameraHandler == null) {
-            return;
-        }
-        mTorchOn = !mTorchOn;
         try {
-            mPreviewBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-            mPreviewBuilder.set(CaptureRequest.FLASH_MODE,
-                    mTorchOn ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
-            session.setRepeatingRequest(mPreviewBuilder.build(), null, mCameraHandler);
-            mTorchButton.setText(mTorchOn ? "关灯" : "手电筒");
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+            builder.set(CaptureRequest.FLASH_MODE,
+                    nextTorch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+            session.setRepeatingRequest(builder.build(), null, handler);
+            synchronized (mCameraLock) {
+                if (mCaptureSession == session) {
+                    mTorchOn = nextTorch;
+                }
+            }
+            mTorchButton.setText(nextTorch ? "关灯" : "手电筒");
         } catch (CameraAccessException e) {
             Log.w(TAG, "切换手电筒失败", e);
         }
@@ -620,7 +733,8 @@ public class QrScannerActivity extends Activity {
     }
 
     private void configureTransform(int viewWidth, int viewHeight) {
-        if (mPreviewSize == null || viewWidth <= 0 || viewHeight <= 0) {
+        Size previewSize = mPreviewSize;
+        if (previewSize == null || viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
         runOnUiThread(() -> {
@@ -629,8 +743,8 @@ public class QrScannerActivity extends Activity {
             RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
             float centerX = viewRect.centerX();
             float centerY = viewRect.centerY();
-            int bufW = mPreviewSize.getWidth();
-            int bufH = mPreviewSize.getHeight();
+            int bufW = previewSize.getWidth();
+            int bufH = previewSize.getHeight();
 
             if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
                 RectF bufferRect = new RectF(0, 0, bufH, bufW);
@@ -640,7 +754,8 @@ public class QrScannerActivity extends Activity {
                 matrix.postScale(scale, scale, centerX, centerY);
                 matrix.postRotate(90 * (rotation - 2), centerX, centerY);
             } else {
-                boolean swapped = (mSensorOrientation == 90 || mSensorOrientation == 270);
+                int sensorOrientation = mSensorOrientation;
+                boolean swapped = (sensorOrientation == 90 || sensorOrientation == 270);
                 float naturalW = swapped ? bufH : bufW;
                 float naturalH = swapped ? bufW : bufH;
                 float scale = Math.max(viewWidth / naturalW, viewHeight / naturalH);
@@ -657,6 +772,9 @@ public class QrScannerActivity extends Activity {
 
     private void closeCamera() {
         synchronized (mCameraLock) {
+            mCameraOpening = false;
+            mTorchOn = false;
+            mPreviewBuilder = null;
             if (mCaptureSession != null) {
                 try {
                     mCaptureSession.close();
@@ -671,6 +789,13 @@ public class QrScannerActivity extends Activity {
                 }
                 mCameraDevice = null;
             }
+            if (mPreviewSurface != null) {
+                try {
+                    mPreviewSurface.release();
+                } catch (Exception ignored) {
+                }
+                mPreviewSurface = null;
+            }
             if (mImageReader != null) {
                 try {
                     mImageReader.close();
@@ -679,7 +804,6 @@ public class QrScannerActivity extends Activity {
                 mImageReader = null;
             }
         }
-        mTorchOn = false;
     }
 
     private void finishWithResult(int status, String text) {

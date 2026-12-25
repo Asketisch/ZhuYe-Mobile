@@ -11,6 +11,7 @@ use zhuye_mobile_core::{
     reducer::{PendingCard, PendingKind},
 };
 
+use super::super::chat_view::InputSubKey;
 use super::{BtnStyle, ChatView, ensure_input};
 use crate::platform;
 
@@ -37,8 +38,8 @@ impl ChatView {
             ensure_input(
                 &mut self.ask_inputs,
                 &mut self.input_subs,
-                &id,
-                &id,
+                id.clone(),
+                InputSubKey::Ask(id),
                 window,
                 cx,
                 |window, cx| {
@@ -48,7 +49,7 @@ impl ChatView {
                         _ => state.placeholder("输入回复…"),
                     }
                 },
-                Self::on_ask_input_event,
+                |this, ev, id, window, cx| this.on_ask_input_event(ev, id, window, cx),
             );
         }
     }

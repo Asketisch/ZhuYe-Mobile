@@ -135,16 +135,28 @@ pub fn skeleton_card(rows: usize) -> AnyElement {
     box_el.into_any_element()
 }
 
+/// 计算增删比例条的 `(add_w, del_w)` 像素宽度，保证非负、有限且两者之和不超过 `width`。
+pub(super) fn diff_ratio_widths(added: u64, removed: u64, width: f32) -> (f32, f32) {
+    let total = added.saturating_add(removed);
+    if total == 0 || !width.is_finite() || width <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let min_seg = 2.0_f32.min(width * 0.5);
+    let min_add = if added > 0 { min_seg } else { 0.0 };
+    let min_del = if removed > 0 { min_seg } else { 0.0 };
+    let raw_add = (added as f64 / total as f64) as f32 * width;
+    let add_w = raw_add.clamp(min_add, (width - min_del).max(min_add));
+    let del_w = (width - add_w).max(0.0);
+    (add_w, del_w)
+}
+
 /// 迷你红绿增删比例条（灵感源自 affectUI Diff Timeline）。
 pub fn diff_ratio_bar(added: u64, removed: u64, width: f32, height: f32) -> AnyElement {
     let p = theme::palette();
-    let total = added.saturating_add(removed);
-    if total == 0 {
+    let (add_w, del_w) = diff_ratio_widths(added, removed, width);
+    if add_w == 0.0 && del_w == 0.0 {
         return div().into_any_element();
     }
-    let add_w =
-        ((added as f32 / total as f32) * width).clamp(if added > 0 { 2.0 } else { 0.0 }, width);
-    let del_w = (width - add_w).max(if removed > 0 { 2.0 } else { 0.0 });
     div()
         .w(px(width))
         .h(px(height))

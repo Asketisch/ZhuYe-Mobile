@@ -21,7 +21,7 @@ use zhuye_mobile_core::{
 };
 use zhuye_protocol::{McpElicitationKind, PlanApprovalChoice, ReviewDecision, RiskLevel};
 
-use super::chat_view::ChatView;
+use super::chat_view::{ChatView, InputSubKey};
 use crate::theme::{self, CARD_RADIUS};
 use crate::ui::{keyed, mono_block, pill};
 use parts::{ensure_input, on_plain_input_event, scroll_block, title_row};
@@ -86,14 +86,9 @@ impl ChatView {
         let alive = |id: &str| cards.iter().any(|card| card.request_id == id);
         self.ask_inputs.retain(|id, _| alive(id));
         self.selections.retain(|id, _| alive(id));
-        self.custom_inputs
-            .retain(|key, _| key.split_once(':').is_some_and(|(id, _)| alive(id)));
+        self.custom_inputs.retain(|(id, _), _| alive(id));
         self.deny_inputs.retain(|id, _| alive(id));
-        self.input_subs.retain(|key, _| {
-            let id = key.strip_prefix("deny:").unwrap_or(key);
-            let id = id.split_once(':').map(|(r, _)| r).unwrap_or(id);
-            alive(id)
-        });
+        self.input_subs.retain(|key, _| alive(key.request_id()));
     }
 
     /// 审批卡片的拒绝原因输入框；与 PWA 一样可选，留空则用默认原因。
@@ -110,12 +105,12 @@ impl ChatView {
             ensure_input(
                 &mut self.deny_inputs,
                 &mut self.input_subs,
-                &card.request_id,
-                &format!("deny:{}", card.request_id),
+                card.request_id.clone(),
+                InputSubKey::Deny(card.request_id.clone()),
                 window,
                 cx,
                 |window, cx| InputState::new(window, cx).placeholder("拒绝原因（可选）"),
-                on_plain_input_event,
+                |this, ev, _, window, cx| on_plain_input_event(this, ev, window, cx),
             );
         }
     }
@@ -353,6 +348,8 @@ impl ChatView {
         } else if !self.writable {
             let reason = if self.target.readonly() {
                 "只读模式：当前桌面端正在查看另一台远端主机"
+            } else if !self.status_known {
+                "正在检查桌面端权限…"
             } else {
                 "只读模式：桌面端未允许远程写入"
             };

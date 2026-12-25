@@ -48,7 +48,20 @@ final class QrScannerController: UIViewController, AVCaptureMetadataOutputObject
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var videoDevice: AVCaptureDevice?
     private var sessionConfigured = false
-    private var finished = false
+    private let stateLock = NSLock()
+    private var _finished = false
+    private var finished: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _finished
+        }
+        set {
+            stateLock.lock()
+            _finished = newValue
+            stateLock.unlock()
+        }
+    }
     private var torchEnabled = false
 
     private let maskLayer = CAShapeLayer()
@@ -192,7 +205,7 @@ final class QrScannerController: UIViewController, AVCaptureMetadataOutputObject
 
     private func configureAndStartSession() {
         sessionQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, !self.finished else { return }
             if !self.sessionConfigured {
                 guard let device = AVCaptureDevice.default(for: .video) else {
                     DispatchQueue.main.async {
@@ -227,6 +240,7 @@ final class QrScannerController: UIViewController, AVCaptureMetadataOutputObject
                     self.sessionConfigured = true
 
                     DispatchQueue.main.async {
+                        guard !self.finished else { return }
                         self.videoDevice = device
                         let preview = AVCaptureVideoPreviewLayer(session: self.session)
                         preview.videoGravity = .resizeAspectFill
@@ -243,6 +257,7 @@ final class QrScannerController: UIViewController, AVCaptureMetadataOutputObject
                     return
                 }
             }
+            guard !self.finished else { return }
             if !self.session.isRunning {
                 self.session.startRunning()
             }
@@ -266,9 +281,11 @@ final class QrScannerController: UIViewController, AVCaptureMetadataOutputObject
         let device = videoDevice
         sessionQueue.async { [session] in
             if let device = device, device.hasTorch, device.torchMode != .off {
-                try? device.lockForConfiguration()
-                device.torchMode = .off
-                device.unlockForConfiguration()
+                // lockForConfiguration 失败时不得修改 torchMode 或调用 unlockForConfiguration，避免抛异常。
+                if (try? device.lockForConfiguration()) != nil {
+                    device.torchMode = .off
+                    device.unlockForConfiguration()
+                }
             }
             if session.isRunning {
                 session.stopRunning()

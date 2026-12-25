@@ -8,7 +8,10 @@ use zhuye_protocol::{
 
 use super::super::pending::PendingCard;
 use super::super::{extract_text, pretty_json};
-use super::{ChatItem, ChatModel, MAX_SEEN_SUBMISSIONS, Role, ToolState};
+use super::{
+    ChatItem, ChatModel, MAX_SEEN_SUBMISSIONS, MAX_STREAM_TEXT_BYTES, Role,
+    STREAM_TRUNCATED_SUFFIX, ToolState,
+};
 use crate::protocol::InFlightPreview;
 
 impl ChatModel {
@@ -265,13 +268,20 @@ impl ChatModel {
         slot
     }
 
-    pub(super) fn append_text(&mut self, slot: usize, delta: &str) {
+    pub(super) fn append_text(&mut self, slot: usize, delta: &str) -> bool {
         match self.items.get_mut(slot) {
             Some(ChatItem::Message { text, .. }) | Some(ChatItem::Thinking { text }) => {
-                text.push_str(delta);
-                self.touched.push(slot);
+                if append_capped(text, delta, MAX_STREAM_TEXT_BYTES) {
+                    self.touched.push(slot);
+                    true
+                } else {
+                    false
+                }
             }
-            _ => self.reset_stream_buffers(),
+            _ => {
+                self.reset_stream_buffers();
+                false
+            }
         }
     }
 
@@ -285,4 +295,31 @@ impl ChatModel {
             _ => self.reset_stream_buffers(),
         }
     }
+}
+
+/// 按字节上限安全追加流式片段（沿 UTF-8 字符边界截断），首次超限时附加截断尾标。
+pub(super) fn append_capped(target: &mut String, delta: &str, max_bytes: usize) -> bool {
+    if delta.is_empty() {
+        return false;
+    }
+    let content_cap = max_bytes.saturating_sub(STREAM_TRUNCATED_SUFFIX.len());
+    if target.len() >= content_cap && target.ends_with(STREAM_TRUNCATED_SUFFIX) {
+        return false;
+    }
+    if target.len().saturating_add(delta.len()) <= content_cap {
+        target.push_str(delta);
+        return true;
+    }
+    let remaining = content_cap.saturating_sub(target.len());
+    if remaining > 0 {
+        let mut end = remaining.min(delta.len());
+        while end > 0 && !delta.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end > 0 {
+            target.push_str(&delta[..end]);
+        }
+    }
+    target.push_str(STREAM_TRUNCATED_SUFFIX);
+    true
 }

@@ -50,3 +50,40 @@ fn ws_url_supports_tls_base() {
     );
     assert!(client.token().is_none());
 }
+
+#[test]
+fn with_endpoint_rejects_userinfo_query_and_fragment() {
+    for bad in [
+        "http://user:pass@100.1.2.3:4732",
+        "http://100.1.2.3:4732?token=secret",
+        "http://100.1.2.3:4732#frag",
+        "ftp://100.1.2.3:4732",
+    ] {
+        let err = PeerClient::with_endpoint(bad, Some("t")).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("secret"), "{msg}");
+        assert!(!msg.contains("pass"), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn client_does_not_follow_redirects() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf).await;
+        let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+    let client = PeerClient::with_endpoint(&base, Some("top-secret")).unwrap();
+    let err = client.status().await.unwrap_err();
+    assert!(
+        matches!(err, crate::error::MobileError::Http { status: 302, .. }),
+        "{err:?}"
+    );
+}

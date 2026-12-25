@@ -43,6 +43,22 @@ pub(super) struct Selection {
     pub chosen: Vec<usize>,
 }
 
+/// 挂起卡片输入框订阅的强类型键，避免 `request_id` 含 `:` 时前缀匹配误删其他卡片的订阅。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum InputSubKey {
+    Ask(String),
+    Deny(String),
+    QuestionCustom(String, usize),
+}
+
+impl InputSubKey {
+    pub(super) fn request_id(&self) -> &str {
+        match self {
+            Self::Ask(id) | Self::Deny(id) | Self::QuestionCustom(id, _) => id.as_str(),
+        }
+    }
+}
+
 pub struct ChatView {
     pub(super) app: Entity<AppState>,
     pub(super) peer_id: String,
@@ -64,12 +80,12 @@ pub struct ChatView {
     pub(super) selections: HashMap<String, Vec<Selection>>,
     /// 自由文本询问的输入框，按请求 id。
     pub(super) ask_inputs: HashMap<String, Entity<InputState>>,
-    /// 选择题每题的「自定义补充」输入框，键为 `请求 id:题号`。
-    pub(super) custom_inputs: HashMap<String, Entity<InputState>>,
+    /// 选择题每题的「自定义补充」输入框，键为 `(请求 id, 题号)`。
+    pub(super) custom_inputs: HashMap<(String, usize), Entity<InputState>>,
     /// 审批拒绝原因输入框，按请求 id；留空时用默认原因。
     pub(super) deny_inputs: HashMap<String, Entity<InputState>>,
     /// 各挂起输入框的事件订阅，随对应输入框一同释放。
-    pub(super) input_subs: HashMap<String, Subscription>,
+    pub(super) input_subs: HashMap<InputSubKey, Subscription>,
     /// Markdown 渲染缓存：保持 `SharedString` 指针稳定以命中 `TextView` 的指针相等缓存。
     pub(super) md_cache: HashMap<String, SharedString>,
     /// 重命名对话框输入框订阅（每次弹窗替换）。

@@ -257,10 +257,12 @@ impl FileView {
                             .update(cx, |app, cx| app.toast(ToastLevel::Success, "已保存", cx));
                     }
                     Err(e) => {
-                        let editor = this.editor.clone();
-                        let _ = this.window.update(cx, move |_, _, cx| {
-                            editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
-                        });
+                        if this.editing && this.writable(cx) {
+                            let editor = this.editor.clone();
+                            let _ = this.window.update(cx, move |_, _, cx| {
+                                editor.update(cx, |editor, cx| editor.set_readonly(false, cx));
+                            });
+                        }
                         this.app.update(cx, |app, cx| app.toast_error(&e, cx));
                     }
                 }

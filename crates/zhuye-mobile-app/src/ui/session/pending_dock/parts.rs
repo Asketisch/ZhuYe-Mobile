@@ -18,7 +18,6 @@ use crate::theme;
 pub(super) fn on_plain_input_event(
     _: &mut ChatView,
     ev: &InputEvent,
-    _: &str,
     _: &mut Window,
     cx: &mut Context<ChatView>,
 ) {
@@ -31,24 +30,27 @@ pub(super) fn on_plain_input_event(
 }
 
 /// 按需创建一个输入框并按 `sub_key` 登记订阅；同一个 `key` 只创建一次。
-pub(super) fn ensure_input(
-    inputs: &mut HashMap<String, Entity<InputState>>,
-    subs: &mut HashMap<String, Subscription>,
-    key: &str,
-    sub_key: &str,
+pub(super) fn ensure_input<K, S>(
+    inputs: &mut HashMap<K, Entity<InputState>>,
+    subs: &mut HashMap<S, Subscription>,
+    key: K,
+    sub_key: S,
     window: &mut Window,
     cx: &mut Context<ChatView>,
     build: impl FnOnce(&mut Window, &mut Context<InputState>) -> InputState,
-    on_event: fn(&mut ChatView, &InputEvent, &str, &mut Window, &mut Context<ChatView>),
-) {
+    on_event: impl Fn(&mut ChatView, &InputEvent, &K, &mut Window, &mut Context<ChatView>) + 'static,
+) where
+    K: Eq + std::hash::Hash + Clone + 'static,
+    S: Eq + std::hash::Hash,
+{
     use std::collections::hash_map::Entry;
-    if let Entry::Vacant(entry) = inputs.entry(key.to_owned()) {
+    if let Entry::Vacant(entry) = inputs.entry(key) {
         let input = cx.new(|cx| build(window, cx));
-        let event_key = key.to_owned();
+        let event_key = entry.key().clone();
         let subscription = cx.subscribe_in(&input, window, move |this, _, ev, window, cx| {
             on_event(this, ev, &event_key, window, cx)
         });
-        subs.insert(sub_key.to_owned(), subscription);
+        subs.insert(sub_key, subscription);
         entry.insert(input);
     }
 }

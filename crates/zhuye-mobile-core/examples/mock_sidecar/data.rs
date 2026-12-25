@@ -312,7 +312,7 @@ pub(crate) fn git_status() -> Value {
     json!({
         "branch": "feat/mobile-client", "upstream": "origin/feat/mobile-client", "ahead": 2, "behind": 0,
         "entries": [
-            // status 是去掉空格的 porcelain 状态码；上游不统计行数，added/removed 恒为 0。
+            // status 是去掉空格的 porcelain 状态码；上游本地会统计增删行数，此处模拟数据简化填 0。
             {"path": "src/auth.rs", "status": "M", "staged": false, "old_path": null, "added": 0, "removed": 0},
             {"path": "src/term.rs", "status": "A", "staged": true, "old_path": null, "added": 0, "removed": 0},
             {"path": "README.md", "status": "MM", "staged": true, "old_path": null, "added": 0, "removed": 0},
