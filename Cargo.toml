@@ -84,7 +84,8 @@ android_logger = "0.15"
 [profile.release]
 opt-level = "z"
 lto = "thin"
-codegen-units = 1
+# 改用 16 codegen units 保留 opt-level="z" 与 thin LTO，显著缩短双端发布编译时间
+codegen-units = 16
 strip = true
 panic = "abort"
 

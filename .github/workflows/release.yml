@@ -15,6 +15,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      run_full_check:
+        description: "是否在 iOS 任务中重跑全工作区 clippy 与单元测试（main CI 已覆盖）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -106,6 +112,9 @@ jobs:
     name: Android release APK (arm64-v8a)
     needs: [gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     outputs:
       signing_mode: ${{ steps.signing.outputs.mode }}
     steps:
@@ -134,7 +143,23 @@ jobs:
         with:
           prefix-key: v1-android
           shared-key: ubuntu-android-arm64
-          save-if: false
+          cache-all-crates: false
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale v1-android caches
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PREFIX: "v1-android-ubuntu-android-arm64-"
+        run: |
+          set -euo pipefail
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -165,8 +190,10 @@ jobs:
           }
           EOF
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+      - name: Install cargo-ndk (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Prepare Android signing
         id: signing
@@ -246,10 +273,13 @@ jobs:
           retention-days: 30
 
   ios:
-    name: Full check & iOS release compile
+    name: iOS release compile
     needs: [gate]
-    # macos-14 在本仓库会被解析成不受支持的 macos-14-arm64，任务直接取消；与 ZhuYe-Desktop 一样使用 macos-latest。
-    runs-on: macos-latest
+    # macos-14 在本仓库会被解析成不受支持的 macos-14-arm64，任务直接取消；与 ZhuYe-Desktop 对齐使用 macos-15。
+    runs-on: macos-15
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -262,13 +292,30 @@ jobs:
         with:
           prefix-key: v1-ios
           shared-key: macos-arm64
-          save-if: false
+          cache-all-crates: false
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale v1-ios caches
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PREFIX: "v1-ios-macos-arm64-"
+        run: |
+          set -euo pipefail
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      # 合并进同一台 macOS runner，避免二次排队；覆盖 zhuye-mobile-app 的 clippy 与全部单测。
+      # 默认信任 main CI 与 gate，跳过 tag 发布时重复的 14 分钟全量 check；手动演练可按需开启。
       - name: Full workspace check (clippy + tests)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_check == true }}
         run: scripts/check.sh --no-fmt
 
       # 真机库必须能编过；没有开发者签名，所以不产出可安装的 IPA。

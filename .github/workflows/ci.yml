@@ -90,6 +90,9 @@ jobs:
     name: Core clippy & unit tests
     needs: [fmt]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -100,7 +103,23 @@ jobs:
         with:
           prefix-key: v1-core
           shared-key: ubuntu-x64
+          cache-all-crates: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale v1-core caches
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PREFIX: "v1-core-ubuntu-x64-"
+        run: |
+          set -euo pipefail
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Clippy (zhuye-mobile-core)
         run: cargo clippy --locked -p zhuye-mobile-core --all-targets -- -D warnings
@@ -112,6 +131,9 @@ jobs:
     name: App clippy & unit tests
     needs: [fmt]
     runs-on: macos-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -122,7 +144,23 @@ jobs:
         with:
           prefix-key: v1-app
           shared-key: macos-arm64
+          cache-all-crates: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale v1-app caches
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_PREFIX: "v1-app-macos-arm64-"
+        run: |
+          set -euo pipefail
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Clippy & test (zhuye-mobile-app)
         run: scripts/check.sh --no-fmt
