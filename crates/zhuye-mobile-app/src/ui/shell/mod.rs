@@ -66,6 +66,8 @@ pub struct AppShell {
     stack: Vec<(Screen, Subscription)>,
     /// 上一次回前台自动刷新的时间，用于节流。
     last_auto_refresh: Option<Instant>,
+    /// 是否已完成首次深链初始化；启动失败重试成功后补做一次。
+    deep_links_initialized: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,14 +80,15 @@ impl AppShell {
             focus_handle: cx.focus_handle(),
             stack: Vec::new(),
             last_auto_refresh: None,
+            deep_links_initialized: false,
             _subscriptions: Vec::new(),
         };
-        this.try_start(true, window, cx);
+        this.try_start(window, cx);
         window.focus(&this.focus_handle, cx);
         this
     }
 
-    fn try_start(&mut self, initial_boot: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn try_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let runtime = match RuntimeHandle::new() {
             Ok(runtime) => runtime,
             Err(e) => {
@@ -122,8 +125,11 @@ impl AppShell {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         seed::apply_seed(self, window, cx);
         // 启动时带来的外部深链：仅预填地址，不自动探测，防止恶意网页借机发起请求或携带已存口令（M1）。
-        if initial_boot && let Some(link) = platform::init_deep_links() {
-            self.handle_raw_deep_link(&link, window, cx);
+        if !self.deep_links_initialized {
+            self.deep_links_initialized = true;
+            if let Some(link) = platform::init_deep_links() {
+                self.handle_raw_deep_link(&link, window, cx);
+            }
         }
         cx.notify();
     }
@@ -413,9 +419,7 @@ impl Render for AppShell {
                     Button::new("shell-retry-init")
                         .primary()
                         .label("重试启动")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.try_start(false, window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.try_start(window, cx))),
                 ),
             None => div()
                 .flex_1()

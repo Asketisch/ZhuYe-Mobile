@@ -178,8 +178,9 @@ pub(super) fn render(view: &TerminalView, cx: &mut Context<TerminalView>) -> Any
                 .child(
                     canvas(
                         move |bounds, _, cx| {
-                            let size = term_render::fit(bounds.size, &metrics);
-                            if vt.borrow_mut().resize(size) {
+                            if let Some(size) = term_render::fit(bounds.size, &metrics)
+                                && vt.borrow_mut().resize(size)
+                            {
                                 if let Some(sender) = sender.borrow().as_ref()
                                     && let Err(e) =
                                         sender.resize(size.cols as u16, size.rows as u16)

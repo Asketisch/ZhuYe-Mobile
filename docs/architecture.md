@@ -37,7 +37,7 @@
 | `ws::session` | 会话 WebSocket | `/v1/ws/session?workspace=&session_id=&live=1`；首两帧（plugins 事件 + `SessionConfigured`）；新建会话首连不带 `session_id`，收到 `SessionConfigured` 后记住 id，重连时带上，避免桌面端再开一个空会话；`WireEvent` 容错解码；`Submission` 发送；流任务自行指数退避重连（800ms·2ⁿ，上限 10s），回前台由界面 `refresh()` 补拉快照。`slot=remote` 的只读会话只拉快照，不连会话流 |
 | `ws::pty` | 终端 WebSocket | `/v1/ws/pty?workspace=`；`WsPtyFrame` 双向帧（`output`/`exit`/`error` ↔ `input`/`resize`）；PTY 不可恢复，断开由界面决定是否重开 |
 | `ops` | `Submission` 构造 | `user_input`、`steer`、`interrupt`、`compact`、`rename_session`、`set_permission_mode`、`approval`（工具/Hook）、`plan_approval`、`ask_user_question_response`、`ask_user_input_response`、`mcp_elicitation_response` —— 与 PWA 发送的 Op 一一对应 |
-| `reducer` | 事件归约 | 快照 `records` + `in_flight_preview` 初始化，再折叠实时 `Event`：`ChatItem` 列表、`pending: HashMap<request_id, PendingInteraction>`、`running` / `permission_mode` / `title`；对齐 PWA `app.js#handleEvent`、`renderSnapshotRecords`、`renderPendingDock` |
+| `reducer` | 事件归约 | 快照 `records` + `in_flight_preview` 初始化，经 `SnapshotSync` 缓冲/重放实时 `Event`：`ChatItem` 列表、`pending: Vec<PendingCard>`、`running` / `permission_mode` / `title`；对齐 PWA `app.js#handleEvent`、`renderSnapshotRecords`、`renderPendingDock` |
 | `protocol` | DTO 镜像 | `StatusInfo`、`BootstrapInfo`、`LiveSessionSummary`、`SessionSnapshot`、`InFlightPreview`、`WsPtyFrame`、`SharedWorkspaceEntry`、`TailscaleTrustMode`、`DirListing`/`FsEntry`、`FileContent`、`FileSearchResult`、`GitStatus`/`GitLogEntry` 等；每处标注来源文件，契约测试用上游真实 JSON 夹具防漂移 |
 
 契约测试与 WS 测试在 `core/src/ws/tests.rs`、`core/src/http_tests.rs` 等 `*_tests.rs` 中，用 tokio + 本地监听端口起一个
@@ -54,8 +54,7 @@
 
 ### 启动流程（`app.rs`）
 
-三平台共用 `open_main_window(cx)`：`gpui_kit::init(cx)` → `theme::apply_theme(cx)`（Warm Graphite 暗色 + 平台真实等宽字体探测）→ `platform::install_http_client(cx)`
-（仅用于 markdown 远程图片）→ `platform::apply_system_chrome(cx)` → `cx.open_window(window_options(), Root::new(AppShell))`，
+三平台共用 `open_main_window(cx)`：`gpui_kit::init(cx)` → `theme::apply_theme(cx)`（Warm Graphite 暗色 + 平台真实等宽字体探测）→ `platform::apply_system_chrome(cx)` → `cx.open_window(window_options(), Root::new(AppShell))`（`AppShell::try_start` 在建立网络运行时后调用 `platform::install_http_client(runtime, cx)` 安装默认禁用第三方远程图片加载的 `HttpClient` 适配器），
 返回的 `Task` 交给 `cx.spawn(...).detach()` 等结果（丢弃会取消开窗）。
 
 | 平台 | 入口 | 备注 |
@@ -68,7 +67,7 @@
 
 - `IS_MOBILE`：回车是换行还是发送、是否弹软键盘等交互细节。
 - `data_dir()`：iOS/Android 用 `gpui_mobile::packages::path_provider::support_directory()/zhuye-mobile`；
-  桌面预览用 `~/Library/Application Support/ZhuYe-Mobile`。
+  非移动端预览在 macOS 用 `~/Library/Application Support/ZhuYe-Mobile`，在 Linux 用 `~/.local/share/ZhuYe-Mobile`。
 - `safe_area()`：iOS 由 UIKit 约束处理（返回 0）；Android 读取 `GpuiActivity` 上报的 insets；桌面为 0。每次布局重新读取。
 - `init_deep_links()` / `take_pending_link()`：`zhuye://add?url=<编码后的配对链接>`，平台回调可能来自任意线程，只放进互斥槽，
   由界面线程定时取走（GPUI 的 `AsyncApp` 基于 `Rc`，不能跨线程）。
@@ -84,14 +83,14 @@
 
 ### 界面结构（`ui/`）
 
-- `shell/`：屏幕栈 + 条件顶栏（`Chat`/`Terminal`/`File` 自带一体式单层顶栏）+ 悬浮胶囊轻提示 + 深链与扫码结果分发（`mod.rs`、`screen.rs`、`toast.rs`、`guards.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（例如从会话页触发深链打开添加设备页时原会话流保留在栈中）。当前只有设备详情页会进入会话或终端，同一时刻最多存活 1 个会话流或终端流。
+- `shell/`：屏幕栈 + 条件顶栏（`Chat`/`Terminal`/`File` 自带一体式单层顶栏）+ 悬浮胶囊轻提示 + 深链与扫码结果分发（`mod.rs`、`screen.rs`、`toast.rs`、`guards.rs`、`guards_tests.rs`、`seed.rs`、`tests.rs`）。只有栈顶屏幕渲染；被盖住的屏幕实体仍存活（例如从会话页触发深链打开添加设备页时原会话流保留在栈中）。当前只有设备详情页会进入会话或终端，同一时刻最多存活 1 个会话流或终端流。
   屏幕不互相持有，发 `Nav` 事件给壳，由壳构造下一屏；回到前台时立即排空深链与扫码收件箱。
 - `widgets.rs`：统一顶栏容器、卡片、分组卡片与 1px 分隔线、凹陷代码容器、状态圆点、圆角图标磁贴、胶囊标签、紧凑空状态与错误/加载态；`diff.rs` 负责 porcelain 代码 → 色调映射与 git diff 头解析。
-- `peers/`：`peers_view`（设备卡片、在线状态点、空态扫码引导卡）、`add_peer`（扫码/粘贴自动解析、自动探测、保留/清除旧口令、保存）与 `add_peer_cards`（扫码主卡、表单行、草稿摘要与探测报告卡）。
+- `peers/`：`peers_view`（设备卡片、在线状态点、空态扫码引导卡）、`add_peer`（扫码/粘贴自动解析、自动探测、保留/清除旧口令、保存）、`add_peer_cards`（扫码主卡、表单行、草稿摘要与探测报告卡）与 `add_peer_dialogs`。
 - `session/peer_detail/`：设备摘要卡（右上角集成刷新）、工作区胶囊、4 等分快捷工具磁贴 + 新建会话、`sessions.rs` 分组实时/历史会话列表；`401` 时提供「更新口令 / 重新扫码」直达入口。
-- `session/chat_view.rs` + `composer.rs` + `chat_items.rs`：一体式顶栏、虚拟化聊天列表（全宽 markdown + 底部弱化复制、暖暗用户气泡、克制思考块、单行工具卡片）、横滑轻量操作条、胶囊输入区与圆形琥珀发送按钮（移动端回车换行 + 发送；桌面预览 Ctrl/⌘+Enter）。
+- `session/chat_view.rs` + `chat_stream.rs` + `composer.rs` + `chat_items.rs`：一体式顶栏、虚拟化聊天列表（全宽 markdown + 底部弱化复制、暖暗用户气泡、克制思考块、单行工具卡片）、横滑轻量操作条、胶囊输入区与圆形琥珀发送按钮（移动端回车换行 + 发送；桌面预览 Ctrl/⌘+Enter）。
 - `session/pending_dock/`：底部待处理卡（`mod.rs` 3px 语义色条抬升卡、`parts.rs` 公共部件、`question.rs` 原生单选/多选触控行与自定义补充，`ask.rs` 自由文本），
-  dock 高度上限为视口一半，卡片可滚动；提交即发对应 Op，本地乐观移除，以回执 / 下一事件为准。
+  dock 高度上限为视口一半，卡片可滚动；提交即发对应 Op，卡片先标记「已回复」等待桌面端 `interaction_resolved` 到达后移除，避免重复提交。
 - `workspace/files_view.rs` / `file_view.rs` / `search_view.rs` / `git/{mod,rows}.rs`：等宽路径条与分组文件列表（按扩展名着色）、一体式文件预览/编辑页、胶囊搜索页、分组 Git 状态（已暂存 / 未暂存）与凹陷 Diff 面板。
 - `terminal/`：`vt.rs`（`alacritty_terminal::Term` 封装 + `display_offset`）、`palette.rs`（Warm Graphite 定制 ANSI 16 色与 256 色解析）、`term_render.rs`（动态字号度量、`collect_rows`、琥珀反显块状光标）、`term_screen.rs`（一体式顶栏、缩放 `A-/A+`、点击聚焦、浮层回底胶囊）、`term_view.rs`（连接/重连/缩放/输入/按键）、`input_bar.rs`（单行横滑实体键帽条 + 胶囊命令输入）。
 
@@ -100,7 +99,7 @@
 - 网络结果经 `RuntimeHandle::spawn` 返回的 oneshot 在 GPUI 任务里 `.await`，随后 `cx.notify()` 更新视图。
 - 流式数据（WS 事件、PTY 输出）经 channel 送到界面侧任务，再归约进实体状态。
 - 终端 VT 状态放在 `Rc<RefCell<Vt>>`，重绘在 `canvas` 的 prepaint/paint 里按网格单元格完成，不构建大量 GPUI 元素。
-- 窗口尺寸变化在 prepaint 时按 `Metrics::fit` 重新计算 `cols/rows`，并通知 PTY 发 `Resize`。
+- 窗口尺寸变化在 prepaint 时按 `term_render::fit` 重新计算 `cols/rows`（下限对齐服务端 10×4，忽略 `<= 0` 的未就绪尺寸），并通知 PTY 发 `Resize`。
 
 ## 4. 平台宿主
 
@@ -147,22 +146,22 @@
 
 ## 6. 协议备忘（对齐上游 remote-host）
 
-- 基础地址来自 `PeerConfig.base_url`（不含 `/mobile` 后缀），token 同时以 `Authorization: Bearer` 与 WS 的 `?token=` 发送。
+- 基础地址来自 `PeerConfig.base_url`（不含 `/mobile` 后缀）；原生 HTTP 与 WS 握手均通过 `Authorization: Bearer <token>` 请求头携带口令，避免进入 URL/日志（服务端仍兼容 `?token=` 与 Cookie 给浏览器 PWA）。
 - `/v1/ws/session` 首两帧、`Event` 与 `Submission` 的 JSON 形态由 `zhuye_protocol` 定义；`WireEvent` 对未知事件容错。
-- `/v1/git/*` 是 POST + JSON；`/v1/git/status` 的 `status` 是 porcelain 两列裁剪后的代码，`added/removed` 恒为 0（本端不显示 0/0）；
+- `/v1/git/*` 是 POST + JSON；`/v1/git/status` 的 `status` 是 porcelain 两列裁剪后的代码，上游 `diff_stat` 通过 `git diff --numstat -z` 填充 `added/removed`，移动端在两者任一 `> 0` 时展示 `+N −M`；
   `/v1/git/working-diff` 返回整段 diff 文本（含 untracked，按 `diff --git a/X b/X` 头切分到文件）。
 - `/v1/fs/list` 默认深度 4 且扁平；本端与 PWA 一致请求 `max_depth: 1`，用 `DirListing::direct_children()` 过滤当前层。
 - `/v1/fs/write {workspace, path, content}`；文件内容被截断或为二进制时界面只读。
 - `/v1/search` 返回 `FileSearchResult{root, query, hits[{path, line, context}], truncated}`；本端请求上限 200，界面最多显示 200。
-- 终端帧 `input{data}` 为原样字节（base64 或 UTF-8 文本，按 `WsPtyFrame` 定义在 `core/src/protocol/pty.rs`）。
+- 终端帧为 `WsPtyFrame`（定义在 `core/src/protocol/pty.rs`）：`input` / `output` 的 `data_b64` 字段均使用标准 Base64 编码字节。
 
 ## 7. 测试与验证策略
 
 | 层次 | 位置 | 方式 |
 |---|---|---|
-| 核心单测 | `core/src/*_tests.rs`、`protocol/dto_tests.rs`、`reducer/tests.rs` | 纯函数与 DTO 契约（上游真实 JSON 夹具） |
-| WS 测试 | `core/src/ws/tests.rs` | 本地监听端口 + 模拟服务端：首两帧、容错事件、提交、重连退避 |
-| 界面逻辑单测 | `app/src/ui/widgets_tests.rs`、`ui/shell/tests.rs`、`ui/session/peer_detail/tests.rs`、`workspace/diff_tests.rs`、`terminal/vt_tests.rs`、`terminal/term_render_tests.rs`、`platform/tests.rs` | 状态映射、返回键决策、diff 解析、VT 解析器行为（回滚、备用屏、光标、颜色）、渲染行收集、深链解析 |
+| 核心单测 | `core/src/*_tests.rs`、`protocol/*_tests.rs`、`reducer/*_tests.rs`、`reducer/chat_model/tests.rs` | 纯函数、归约边界、DTO 契约（上游真实 JSON 夹具） |
+| WS 测试 | `core/src/ws/{tests,auth_tests,bind_tests,limits_tests,util_tests}.rs` | 本地监听端口 + 模拟服务端：首两帧、容错事件、积压排空、提交、重连退避、脱敏 |
+| 界面逻辑单测 | `app/src/ui/widgets_tests.rs`、`ui/shell/{tests,guards_tests}.rs`、`ui/session/{chat_stream_tests,peer_detail/tests}.rs`、`workspace/diff_tests.rs`、`terminal/{vt_tests,term_render_tests,term_view_tests}.rs`、`state/app_state_tests.rs`、`platform/tests.rs` | 状态映射、返回键决策、重入守卫、密钥库顺序与回滚、diff 解析、VT 行为与控制字符过滤、深链解析 |
 | 端到端（本机） | `scripts/run-macos.sh --mock` + 验证种子 + 截图/AX/真实点击 | 已覆盖：设备、实时/历史会话、流式、审批/问题/提问卡片、重命名/压缩/中断/引导/权限模式、文件编辑保存、搜索、Git 暂存/提交、终端渲染/输入/快捷键 |
 | 交叉编译 | `cargo build -p zhuye-mobile-app --lib --target <triple>` | iOS 真机 / 模拟器三元组与 Android ABI |
 | 宿主构建 | `scripts/build-ios.sh --simulator --no-run`、`scripts/build-android.sh --no-run` | 需 Xcode / Android SDK（见 README） |
@@ -172,5 +171,5 @@
 - 升级 gpui-mobile / gpui-kit / zhuye-protocol 时要整体验证：iOS 宿主头文件与 FFI 名称、Android Java 胶水路径
   （`src/android/java` 与 `src/packages/<name>/java`）、`gpui_ios_*` 导出列表、GPUI API 变化。
 - 新增 gpui-mobile package 时，除在根 `Cargo.toml` 启用特性外，还要把对应 `packages/<name>/java` 加进 Android 的 `java.srcDirs`。
-- 核心单测补充：`core/src/error_tests.rs`、`core/src/pairing_tests.rs`、`core/src/ws/bind_tests.rs`。
+- 全仓测试统一放在 `*_tests.rs`（或模块目录下的 `tests.rs`），通过 `#[cfg(test)] #[path = "..."] mod tests;` 引入，禁止内联 `mod tests {`。
 - 新增平台能力优先放在 `platform/`，界面层不直接引用 `gpui_mobile`（仅限 `platform/{android,ios,mod}.rs`）。

@@ -161,7 +161,7 @@ DEVELOPMENT_TEAM=XXXXXXXXXX scripts/build-ios.sh --device    # 或通过环境�
 桌面 zhuye-remote-host :4732 ──IPC──▶ ZhuYe-Desktop
 ```
 
-- **鉴权**：`Authorization: Bearer <token>` 或 `?token=`（WS 仅走 query）。默认 `same-user-auto` 信任模式下，同账号 Tailscale 设备免口令。
+- **鉴权**：`Authorization: Bearer <token>`（原生 HTTP 与 WS 握手均经请求头传递，避免口令进入 URL；服务端仍兼容 `?token=` 与 Cookie 给浏览器 PWA 使用）。默认 `same-user-auto` 信任模式下，同账号 Tailscale 设备免口令。
 - **探测与降级**：握手探测 `GET /status`，摘要与实时会话走 `GET /mobile/api/bootstrap`；桌面端关闭移动端控制端点时自动降级为仅历史会话。
 - **权限边界**：写操作与终端受桌面端 `allow_remote_write` 与 `share_workspaces` 约束；所有 HTTPS/WSS 强制 `rustls-tls-webpki-roots` 校验。
 
@@ -178,8 +178,8 @@ ZhuYe-Mobile/
 │   └── zhuye-mobile-app/        # GPUI 界面（theme / ui/{shell,peers,session,workspace,terminal}）、平台入口与预览
 │       └── src/ui/
 │           ├── shell/           # 屏幕栈、条件顶栏、悬浮胶囊 toast、深链/扫码分发
-│           ├── peers/           # peers_view · add_peer · add_peer_cards
-│           ├── session/         # chat_view · composer · chat_items · pending_dock/ · peer_detail/{mod,sections,sessions}
+│           ├── peers/           # peers_view · add_peer · add_peer_cards · add_peer_dialogs
+│           ├── session/         # chat_view · chat_stream · composer · chat_items · pending_dock/ · peer_detail/{mod,sections,sessions}
 │           ├── workspace/       # files_view · file_view · search_view · diff · git/{mod,rows}
 │           └── terminal/        # vt · palette · term_render · term_screen · term_view · input_bar
 ├── platform/
@@ -196,13 +196,13 @@ ZhuYe-Mobile/
 ## 开发与 CI
 
 ```bash
-scripts/check.sh                       # cargo fmt --check + clippy（--workspace --all-targets）+ cargo test --workspace
+scripts/check.sh                       # cargo fmt --check + clippy（--locked --workspace --all-targets）+ cargo test --locked --workspace
 cargo test -p zhuye-mobile-core        # 核心 crate 零 GUI，可在 Linux/macOS 直接单测
 ```
 
 - **CI（`.github/workflows/ci.yml`）**：推送 `main`（忽略纯文档改动）、PR 或手动派发时跑静态检查、`zhuye-mobile-core` clippy + 单测，以及 macOS 上的 `zhuye-mobile-app` clippy + 单测（不占用耗时双端打包资源）。
 - **发版前预检与正式发版（`.github/workflows/release.yml`）**：
-  - 手动在 Actions 页运行 `release`（`workflow_dispatch`）执行完整预检：前置门禁 → Android arm64 Release APK（含签名校验、Gradle 缓存与镜像防 429）+ macOS 全工作区 `scripts/check.sh` 与 iOS 真机静态库 / 模拟器 Release `.app` → 校验产物并输出 `SHA256SUMS.txt` 与预演摘要（不创建 Release）。
+  - 手动在 Actions 页运行 `release`（`workflow_dispatch`）执行完整预检：前置门禁 → Android arm64 Release APK（含签名校验、Gradle 缓存与镜像防 429）+ iOS 真机静态库 / 模拟器 Release `.app`（默认跳过重复的全量 `scripts/check.sh --no-fmt`，可勾选 `run_full_check` 开启）→ 校验产物并输出 `SHA256SUMS.txt` 与预演摘要（不创建 Release）。
   - 确认无误后推送 `git tag v<版本> && git push origin v<版本>` 自动执行同套门禁、校验 tag 与版本号一致并创建 GitHub Release。Android 推送 `v*` tag 发版**必须**配齐 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` Secrets 走正式签名（缺失会直接失败）；仅手动预检与本地未配置时回退 debug keystore 签名（可直接安装；跨签名覆盖升级前需先卸载旧包）。
 
 ---

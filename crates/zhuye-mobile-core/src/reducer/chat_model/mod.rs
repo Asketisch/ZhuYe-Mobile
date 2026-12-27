@@ -251,10 +251,13 @@ impl ChatModel {
             }
             EventMsg::Error(e) => self.items.push(ChatItem::Error {
                 code: e.code.clone(),
-                message: e.message.clone(),
+                message: crate::error::translate_server_message(&e.message),
             }),
             EventMsg::StreamError(e) => self.items.push(ChatItem::Notice {
-                text: format!("流式重试中：{}", e.message),
+                text: format!(
+                    "流式重试中：{}",
+                    crate::error::translate_server_message(&e.message)
+                ),
             }),
             _ => changed = false,
         }
@@ -336,3 +339,7 @@ pub fn is_stream_lagged_code(code: &str) -> bool {
 pub fn is_stream_lagged_event(ev: &Event) -> bool {
     matches!(&ev.msg, EventMsg::Error(e) if is_stream_lagged_code(&e.code))
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -128,7 +128,7 @@ pub struct LiveSessionSummary {
     pub pending_count: usize,
     #[serde(default)]
     pub permission_mode: Option<String>,
-    /// 仅当 `slot == "remote"` 时为 true：桌面端正在查看另一台远端主机，只能只读。
+    /// 当 `slot == "remote"` 或桌面端关闭 `allow_remote_write` 时为 true（只读）。
     #[serde(default)]
     pub readonly: bool,
 }

@@ -115,19 +115,21 @@ impl SnapshotSync {
 
         let inserted_at = model.items.len();
         model.note_user_input(text, steer, submission_id);
-        self.local_indices.insert(inserted_at);
-        if !submission_id.is_empty() && !normalize_user_text(text).is_empty() {
-            if self.pending_local.len() >= MAX_LOCAL_INPUTS {
-                self.pending_local.pop_front();
+        if !normalize_user_text(text).is_empty() {
+            self.local_indices.insert(inserted_at);
+            if !submission_id.is_empty() {
+                if self.pending_local.len() >= MAX_LOCAL_INPUTS {
+                    self.pending_local.pop_front();
+                }
+                self.pending_local.push_back(LocalInput {
+                    id: submission_id.to_owned(),
+                    steer,
+                    text: text.to_owned(),
+                    expected_rank,
+                    anchor_tail,
+                    pending_ordinal_after_anchor,
+                });
             }
-            self.pending_local.push_back(LocalInput {
-                id: submission_id.to_owned(),
-                steer,
-                text: text.to_owned(),
-                expected_rank,
-                anchor_tail,
-                pending_ordinal_after_anchor,
-            });
         }
     }
 
@@ -240,6 +242,8 @@ impl SnapshotSync {
             .map(|p| p.tool_calls.iter().map(|c| c.call_id.clone()).collect())
             .unwrap_or_default();
         let mut saw_new_turn = false;
+        let mut skip_msg_delta = !in_flight_empty;
+        let mut skip_think_delta = !in_flight_empty;
         let mut resolved_ids = Vec::new();
         for ev in buffered {
             // 快照本身即重新同步结果，跳过缓冲期内收到的过期 lag 提示避免误导用户。
@@ -248,19 +252,30 @@ impl SnapshotSync {
             }
             if matches!(ev.msg, EventMsg::TurnStarted(_)) {
                 saw_new_turn = true;
+                skip_msg_delta = false;
+                skip_think_delta = false;
             }
             if is_delta(&ev.msg) && !saw_new_turn && !in_flight_empty {
-                // 仅跳过快照在途预览已涵盖的工具增量，避免丢弃快照采集后新启动工具的 delta。
+                // 仅跳过快照在途预览已涵盖的工具增量，以及旧流式槽位关闭前的文本/思考增量。
                 let skip_delta = match &ev.msg {
                     EventMsg::ToolCallArgsDelta(d) => snap_tool_ids.contains(&d.call_id),
                     EventMsg::ToolCallOutputDelta(d) => snap_tool_ids.contains(&d.call_id),
-                    _ => true,
+                    EventMsg::AgentMessageDelta(_) => skip_msg_delta,
+                    EventMsg::ThinkingDelta(_) => skip_think_delta,
+                    _ => false,
                 };
                 if skip_delta {
                     continue;
                 }
             }
+            let closes_old_stream =
+                matches!(ev.msg, EventMsg::AgentMessage(_) | EventMsg::ToolCallEnd(_));
             let out = self.apply_live(model, &ev);
+            if closes_old_stream {
+                // 完整消息或工具结束关闭旧槽位后，不再跳过后续新段的文本/思考增量。
+                skip_msg_delta = false;
+                skip_think_delta = false;
+            }
             resolved_ids.extend(out.resolved_ids);
         }
         SyncOutcome {

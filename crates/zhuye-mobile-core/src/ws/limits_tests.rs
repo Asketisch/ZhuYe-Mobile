@@ -165,3 +165,57 @@ async fn session_stream_closes_and_reconnects_on_oversized_ws_message() {
         "got {next:?}"
     );
 }
+
+#[tokio::test]
+async fn pty_wakes_and_drains_backlog_when_server_goes_silent() {
+    use base64::Engine as _;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let done = Arc::new(tokio::sync::Notify::new());
+    let done_srv = done.clone();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        // 发送超过 EVENT_CHANNEL_CAP(256) 的输出帧，使尾部进入任务内 backlog，然后保持静默。
+        for i in 0..260u32 {
+            let payload = if i == 259 {
+                "BACKLOG_TAIL".to_string()
+            } else {
+                format!("L{i}\n")
+            };
+            let b64 = base64::engine::general_purpose::STANDARD.encode(payload.as_bytes());
+            let frame = serde_json::json!({"type": "output", "data_b64": b64}).to_string();
+            if ws.send(Message::Text(frame.into())).await.is_err() {
+                break;
+            }
+        }
+        // 等待客户端验证完成，不发任何新帧也不关闭连接。
+        let _ = tokio::time::timeout(WAIT, done_srv.notified()).await;
+        let _ = ws.close(None).await;
+    });
+
+    let rt = RuntimeHandle::new().unwrap();
+    let mut pty = PtyStream::connect(&rt, client(&base), "/w", 80, 24);
+    // 给任务时间把通道灌满并把尾部压入 backlog 进入 select! 等待。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut received = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), pty.recv()).await {
+            Ok(Some(PtyEvent::Output(text))) => {
+                received.push_str(&text);
+                if received.contains("BACKLOG_TAIL") {
+                    break;
+                }
+            }
+            Ok(Some(PtyEvent::Opened)) => {}
+            Ok(other) => panic!("意外的终端事件：{other:?}"),
+            Err(_) => break,
+        }
+    }
+    done.notify_one();
+    assert!(
+        received.contains("BACKLOG_TAIL"),
+        "服务端静默时应由 ev.reserve() 及时排空积压"
+    );
+}

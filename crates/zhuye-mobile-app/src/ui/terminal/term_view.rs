@@ -158,7 +158,8 @@ impl TerminalView {
                             this.connect_with_status(generation, client, &status, cx);
                         }
                         Err(e) => {
-                            this.vt.borrow_mut().feed(&format!("\r\n[错误] {e}\r\n"));
+                            let safe = sanitize_term_notice(&e.to_string());
+                            this.vt.borrow_mut().feed(&format!("\r\n[错误] {safe}\r\n"));
                             this.close(Link::Closed(e.to_string()));
                             cx.notify();
                         }
@@ -186,7 +187,8 @@ impl TerminalView {
             } else {
                 "桌面端未开启远程终端（需同时启用工作区共享与远程写入）"
             };
-            self.vt.borrow_mut().feed(&format!("\r\n[提示] {msg}\r\n"));
+            let safe = sanitize_term_notice(msg);
+            self.vt.borrow_mut().feed(&format!("\r\n[提示] {safe}\r\n"));
             self.close(Link::Closed(msg.into()));
             cx.notify();
             return;
@@ -242,14 +244,15 @@ impl TerminalView {
                 self.close(Link::Closed("已退出".into()));
             }
             PtyEvent::Error(msg) => {
-                self.vt.borrow_mut().feed(&format!("\r\n[错误] {msg}\r\n"));
+                let safe = sanitize_term_notice(&msg);
+                self.vt.borrow_mut().feed(&format!("\r\n[错误] {safe}\r\n"));
                 self.close(Link::Closed("出错了".into()));
             }
             PtyEvent::Closed => {
                 if !already_ended {
                     self.vt.borrow_mut().feed("\r\n[连接已断开]\r\n");
+                    self.close(Link::Closed("已断开".into()));
                 }
-                self.close(Link::Closed("已断开".into()));
             }
         }
         cx.notify();
@@ -392,3 +395,20 @@ fn workspace_label_of(workspace: &str) -> &str {
         .filter(|s| !s.is_empty())
         .unwrap_or("终端")
 }
+
+/// 过滤写入 VT 网格的本地错误/提示文案中的控制字符（含 C0 / ESC / DEL / C1），防止转义注入。
+fn sanitize_term_notice(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "term_view_tests.rs"]
+mod tests;

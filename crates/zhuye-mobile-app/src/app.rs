@@ -1,8 +1,8 @@
 //! iOS / Android 与 macOS 开发预览共用的启动流程（发布平台只有 iOS / Android）。
 //!
 //! 各平台入口先建立 `Application` 并注册图标资源，再把 `&mut App` 交给这里：
-//! 初始化 GPUI Kit、切到深色主题、调整系统栏配色，最后打开主窗口（HTTP 客户端在
-//! `AppShell` 建立网络运行时后立即注册，仅用于 markdown 远程图片）。
+//! 初始化 GPUI Kit、切到深色主题、调整系统栏配色，最后打开主窗口（`AppShell`
+//! 建立网络运行时后立即安装默认禁用第三方远程图片加载的 `HttpClient` 适配器）。
 
 use gpui::{App, prelude::*};
 use gpui_kit::component::Root;

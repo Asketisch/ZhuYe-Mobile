@@ -644,8 +644,12 @@ public class QrScannerActivity extends Activity {
             try {
                 int width = image.getWidth();
                 int height = image.getHeight();
+                if (width <= 0 || height <= 0) {
+                    return;
+                }
                 Image.Plane plane = image.getPlanes()[0];
                 ByteBuffer buffer = plane.getBuffer();
+                buffer.rewind();
                 int rowStride = plane.getRowStride();
                 int pixelStride = plane.getPixelStride();
                 int needed = width * height;
@@ -653,14 +657,27 @@ public class QrScannerActivity extends Activity {
                     mYBuffer = new byte[needed];
                 }
                 if (pixelStride == 1 && rowStride == width) {
+                    if (buffer.remaining() < needed) {
+                        Log.w(TAG, "Y 平面字节不足：remaining=" + buffer.remaining() + " needed=" + needed);
+                        return;
+                    }
                     buffer.get(mYBuffer, 0, needed);
                 } else {
                     for (int row = 0; row < height; row++) {
                         int rowStart = row * rowStride;
                         if (pixelStride == 1) {
+                            if (rowStart < 0 || rowStart + width > buffer.limit()) {
+                                Log.w(TAG, "Y 平面行越界：row=" + row + " limit=" + buffer.limit());
+                                return;
+                            }
                             buffer.position(rowStart);
                             buffer.get(mYBuffer, row * width, width);
                         } else {
+                            int lastIndex = rowStart + (width - 1) * pixelStride;
+                            if (rowStart < 0 || lastIndex >= buffer.limit()) {
+                                Log.w(TAG, "Y 平面像素越界：row=" + row + " limit=" + buffer.limit());
+                                return;
+                            }
                             for (int col = 0; col < width; col++) {
                                 mYBuffer[row * width + col] = buffer.get(rowStart + col * pixelStride);
                             }

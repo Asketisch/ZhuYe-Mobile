@@ -31,11 +31,10 @@ detect_emulator_abi() {
     case "$abi" in
         arm64-v8a|x86_64) echo "$abi"; return 0 ;;
     esac
-    if [ "$(uname -m)" = "arm64" ]; then
-        echo "arm64-v8a"
-    else
-        echo "x86_64"
-    fi
+    case "$(uname -m)" in
+        arm64|aarch64) echo "arm64-v8a" ;;
+        *)             echo "x86_64" ;;
+    esac
 }
 
 case "$ANDROID_KIND" in

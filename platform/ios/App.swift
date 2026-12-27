@@ -64,9 +64,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
+/// 持有控制器弱引用的 C 回调上下文盒子，避免向 `gpui_ios_set_frame_waker` 传入裸 `passUnretained(self)`。
+private final class FrameWakerBox {
+    weak var controller: MainController?
+
+    init(_ controller: MainController) {
+        self.controller = controller
+    }
+}
+
 /// 承载 GPUI 内容的嵌入视图：UIKit 决定它的位置与大小，GPUI 只在里面绘制。
 final class GPUITextView: UIView {
     private let gpuiWindow: UnsafeMutableRawPointer
+    private var frameWakerBox: Unmanaged<FrameWakerBox>?
     let contentController: UIViewController
 
     override init(frame: CGRect) {
@@ -92,6 +102,10 @@ final class GPUITextView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 不受支持") }
 
+    deinit {
+        clearFrameWaker()
+    }
+
     func attach(to parent: UIViewController) {
         parent.addChild(contentController)
         addSubview(contentController.view)
@@ -115,13 +129,30 @@ final class GPUITextView: UIView {
     @discardableResult
     func drawFrame() -> Bool { gpui_ios_request_frame(gpuiWindow) }
 
-    /// 登记帧唤醒回调：GPUI 主动要帧时调用 `onDemand`。
-    func setFrameWaker(onDemand: @escaping @convention(c) (UnsafeMutableRawPointer?) -> Void, context: UnsafeMutableRawPointer) {
-        gpui_ios_set_frame_waker(gpuiWindow, onDemand, context)
+    /// 登记帧唤醒回调：GPUI 主动要帧时唤醒 `controller` 的显示链（非主线程时切回主队列）。
+    func setFrameWaker(for controller: MainController) {
+        clearFrameWaker()
+        let box = Unmanaged.passRetained(FrameWakerBox(controller))
+        frameWakerBox = box
+        gpui_ios_set_frame_waker(gpuiWindow, { context in
+            guard let context = context else { return }
+            let box = Unmanaged<FrameWakerBox>.fromOpaque(context).takeUnretainedValue()
+            let resume: () -> Void = { [weak box] in
+                box?.controller?.resumeDisplayLink()
+            }
+            if Thread.isMainThread {
+                resume()
+            } else {
+                DispatchQueue.main.async(execute: resume)
+            }
+        }, box.toOpaque())
     }
-    /// 清除帧唤醒回调，避免持有已释放的控制器指针。
+
+    /// 清除帧唤醒回调并释放上下文盒子，可重复调用。
     func clearFrameWaker() {
         gpui_ios_set_frame_waker(gpuiWindow, nil, nil)
+        frameWakerBox?.release()
+        frameWakerBox = nil
     }
 }
 
@@ -132,6 +163,10 @@ final class MainController: UIViewController {
 
     deinit {
         gpuiView?.clearFrameWaker()
+    }
+
+    fileprivate func resumeDisplayLink() {
+        displayLink?.isPaused = false
     }
 
     override func viewDidLoad() {
@@ -150,13 +185,6 @@ final class MainController: UIViewController {
             gpuiView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             gpuiView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
-
-        // 空闲时显示链会暂停，由 GPUI 的帧唤醒回调重新启动。
-        gpuiView.setFrameWaker(onDemand: { context in
-            guard let context = context else { return }
-            let controller = Unmanaged<MainController>.fromOpaque(context).takeUnretainedValue()
-            controller.displayLink?.isPaused = false
-        }, context: Unmanaged.passUnretained(self).toOpaque())
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -170,9 +198,12 @@ final class MainController: UIViewController {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maxFPS, preferred: maxFPS)
         link.add(to: .main, forMode: .common)
         displayLink = link
+        // 空闲时显示链会暂停，由 GPUI 的帧唤醒回调重新启动。
+        gpuiView.setFrameWaker(for: self)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        gpuiView?.clearFrameWaker()
         displayLink?.invalidate()
         displayLink = nil
         super.viewWillDisappear(animated)

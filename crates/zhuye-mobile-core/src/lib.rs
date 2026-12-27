@@ -38,11 +38,5 @@ pub fn version() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::version;
-
-    #[test]
-    fn version_is_semver_like() {
-        assert_eq!(version().split('.').count(), 3);
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;

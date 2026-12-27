@@ -87,7 +87,7 @@ scripts/build-ios.sh --simulator --screenshot /tmp/ios.png
   且 `SnapshotSync` 改用连续消息锚点（`anchor_tail`）对账本地乐观发送。
   服务端推 `Event`，客户端发 `Submission`（`zhuye_protocol`）；用 `WireEvent` 容错解码未知事件；
   收到 `stream_lagged` / `event_stream_lagged` 时落成提示并按 2s 节流自动重拉快照。
-- 终端：WS `/v1/ws/pty?workspace=`；需要 `share_workspaces && allow_remote_write`。输入帧为原始字节，尺寸变化发 `Resize`。
+- 终端：WS `/v1/ws/pty?workspace=`；需要 `share_workspaces && allow_remote_write`。收发帧为 `WsPtyFrame`（`input` / `output` 的 `data_b64` 字段为标准 Base64），尺寸变化发 `Resize`。
 - 写操作受 `allow_remote_write` 与只读白名单 `is_readonly_op` 约束。
 - `/v1/git/*` 全部是 **POST + JSON body**；`/v1/git/status` 的 `status` 字段是裁剪后的 porcelain 代码
   （`M`/`MM`/`??`/`A`/`D`…）；`/v1/git/working-diff` 桌面端上限 4 MiB 并追加截断尾标，移动端 `MAX_DIFF_BYTES` 留足 8 MiB

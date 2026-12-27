@@ -20,8 +20,10 @@ use crate::runtime::RuntimeHandle;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(50);
-const MIN_COLS: u16 = 10;
-const MIN_ROWS: u16 = 4;
+/// 终端最小列数（与桌面端 `ws_bridge.rs` 下限一致）。
+pub const MIN_PTY_COLS: u16 = 10;
+/// 终端最小行数（与桌面端 `ws_bridge.rs` 下限一致）。
+pub const MIN_PTY_ROWS: u16 = 4;
 /// 终端上行命令队列上限。
 const CMD_CHANNEL_CAP: usize = 128;
 /// 终端下行事件队列上限。
@@ -114,8 +116,8 @@ impl PtyStream {
         let (ev_tx, ev_rx) = mpsc::channel(EVENT_CHANNEL_CAP);
         let params = vec![
             ("workspace", workspace.trim().to_string()),
-            ("cols", cols.max(MIN_COLS).to_string()),
-            ("rows", rows.max(MIN_ROWS).to_string()),
+            ("cols", cols.max(MIN_PTY_COLS).to_string()),
+            ("rows", rows.max(MIN_PTY_ROWS).to_string()),
         ];
         let req = match client.ws_request("/v1/ws/pty", &params) {
             Ok(req) => req,
@@ -224,6 +226,13 @@ async fn run_loop(
             break;
         }
         tokio::select! {
+            // 积压非空且通道出现空位时立即唤醒排空，避免服务端静默后积压长期滞留。
+            reserved = ev.reserve(), if !backlog.is_empty() => match reserved {
+                Ok(permit) => {
+                    permit.send(PtyEvent::Output(std::mem::take(&mut backlog)));
+                }
+                Err(_) => break,
+            },
             cmd = cmds.recv() => match cmd {
                 Some(PtyCommand::Input(bytes)) => {
                     if send_frame(&mut sink, &WsPtyFrame::input_bytes(&bytes)).await.is_err() {
@@ -232,8 +241,8 @@ async fn run_loop(
                 }
                 Some(PtyCommand::Resize { cols, rows }) => {
                     let frame = WsPtyFrame::Resize {
-                        cols: cols.max(MIN_COLS),
-                        rows: rows.max(MIN_ROWS),
+                        cols: cols.max(MIN_PTY_COLS),
+                        rows: rows.max(MIN_PTY_ROWS),
                     };
                     if send_frame(&mut sink, &frame).await.is_err() {
                         break;

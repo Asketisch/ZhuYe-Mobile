@@ -107,7 +107,7 @@ pub(crate) async fn session_ws(ws: Ws, query: HashMap<String, String>) {
                 json!({"type": "interaction_resolved", "request_id": id, "kind": {"type": "ask_user"}, "outcome": "answered"}),
             ),
             "mcp_elicitation_response" => send(
-                json!({"type": "interaction_resolved", "request_id": id, "kind": {"type": "tool", "tool_name": "mcp"}, "outcome": "answered"}),
+                json!({"type": "interaction_resolved", "request_id": id, "kind": {"type": "mcp_elicitation", "server": "mcp"}, "outcome": "answered"}),
             ),
             _ => {}
         }

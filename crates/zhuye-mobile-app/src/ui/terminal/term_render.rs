@@ -66,11 +66,20 @@ impl Metrics {
 /// 网格四周的留白。
 pub(super) const PAD: Pixels = px(8.);
 
-/// 一块区域能放下的行列数（至少 2 列 1 行）。
-pub(super) fn fit(area: Size<Pixels>, metrics: &Metrics) -> GridSize {
-    let cols = ((area.width - PAD * 2.) / metrics.cell_w).floor().max(2.) as usize;
-    let rows = ((area.height - PAD * 2.) / metrics.line_h).floor().max(1.) as usize;
-    GridSize { cols, rows }
+/// 一块区域能放下的行列数（下限对齐服务端 10×4；未完成有效布局时返回 `None`）。
+pub(super) fn fit(area: Size<Pixels>, metrics: &Metrics) -> Option<GridSize> {
+    if !(area.width > px(0.) && area.height > px(0.)) {
+        return None;
+    }
+    let min_cols = zhuye_mobile_core::ws::MIN_PTY_COLS as f32;
+    let min_rows = zhuye_mobile_core::ws::MIN_PTY_ROWS as f32;
+    let cols = ((area.width - PAD * 2.) / metrics.cell_w)
+        .floor()
+        .max(min_cols) as usize;
+    let rows = ((area.height - PAD * 2.) / metrics.line_h)
+        .floor()
+        .max(min_rows) as usize;
+    Some(GridSize { cols, rows })
 }
 
 /// 单元格最终的前景、背景与文字样式。

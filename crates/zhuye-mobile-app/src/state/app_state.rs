@@ -108,14 +108,15 @@ impl AppState {
         let Some(store) = &self.store else {
             return Err(MobileError::Storage("数据目录不可用，无法保存设备".into()));
         };
-        // 移动端密钥库写入失败时拒绝回退明文写入 peers.json（M3）。
-        let disk_peer = persist_token_for_disk(&peer)?;
-        store.upsert(&disk_peer)?;
-        // 磁盘副本在移动端已剥离明文口令，因此内存列表保留完整 `peer`，避免覆盖掉其它设备的内存口令。
-        match self.peers.iter_mut().find(|p| p.id == peer.id) {
-            Some(slot) => *slot = peer,
-            None => self.peers.push(peer),
-        }
+        use crate::platform::token_store;
+        upsert_peer_with(
+            store,
+            &mut self.peers,
+            peer,
+            token_store::is_secure_backed(),
+            token_store::save_token,
+            token_store::delete_token,
+        )?;
         cx.notify();
         Ok(())
     }
@@ -219,32 +220,62 @@ fn strip_token(peer: &PeerConfig) -> PeerConfig {
     meta
 }
 
-/// 移动端把口令存入系统密钥库，仅把剥离口令的元信息写入 `peers.json`；
-/// 密钥库写入失败时直接返回错误，禁止静默降级为明文落盘（M3）。
-fn persist_token_for_disk(peer: &PeerConfig) -> Result<PeerConfig, MobileError> {
-    use crate::platform::token_store;
-    if !token_store::is_secure_backed() {
-        return Ok(peer.clone());
-    }
-    let token = peer
-        .auth_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    match token {
-        Some(tok) => {
-            token_store::save_token(&peer.id, tok).map_err(|e| {
-                MobileError::Storage(format!("无法将口令安全保存到系统密钥库：{e}"))
-            })?;
-            Ok(strip_token(peer))
-        }
-        None => {
-            if let Err(e) = token_store::delete_token(&peer.id) {
-                log::warn!("清除系统密钥库旧口令失败（{}）：{e}", peer.id);
+/// 移动端先落盘剥离口令的 `peers.json`，成功后再写入或删除系统密钥库中的口令：
+/// - 若 `peers.json` 落盘失败，不触碰系统密钥库，不会丢失或覆盖旧口令；
+/// - 若密钥库写入失败，回滚 `peers.json` 元数据并拒绝降级明文落盘（M3）。
+fn upsert_peer_with<S, D>(
+    store: &PeerStore,
+    peers: &mut Vec<PeerConfig>,
+    peer: PeerConfig,
+    is_secure_backed: bool,
+    mut save_token: S,
+    mut delete_token: D,
+) -> Result<(), MobileError>
+where
+    S: FnMut(&str, &str) -> Result<(), String>,
+    D: FnMut(&str) -> Result<(), String>,
+{
+    let prev_disk = peers.iter().find(|p| p.id == peer.id).map(strip_token);
+    let disk_peer = if is_secure_backed {
+        strip_token(&peer)
+    } else {
+        peer.clone()
+    };
+    store.upsert(&disk_peer)?;
+    if is_secure_backed {
+        let token = peer
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        match token {
+            Some(tok) => {
+                if let Err(e) = save_token(&peer.id, tok) {
+                    let rollback = match prev_disk.as_ref() {
+                        Some(prev) => store.upsert(prev).map(|_| ()),
+                        None => store.remove(&peer.id).map(|_| ()),
+                    };
+                    if let Err(rb_err) = rollback {
+                        log::warn!("回滚设备清单失败（{}）：{rb_err}", peer.id);
+                    }
+                    return Err(MobileError::Storage(format!(
+                        "无法将口令安全保存到系统密钥库：{e}"
+                    )));
+                }
             }
-            Ok(strip_token(peer))
+            None => {
+                if let Err(e) = delete_token(&peer.id) {
+                    log::warn!("清除系统密钥库旧口令失败（{}）：{e}", peer.id);
+                }
+            }
         }
     }
+    // 磁盘副本在移动端已剥离明文口令，因此内存列表保留完整 `peer`，避免覆盖掉其它设备的内存口令。
+    match peers.iter_mut().find(|p| p.id == peer.id) {
+        Some(slot) => *slot = peer,
+        None => peers.push(peer),
+    }
+    Ok(())
 }
 
 /// 启动时从系统密钥库回填口令；若旧版 `peers.json` 仍存有明文口令，自动迁移并擦除明文。

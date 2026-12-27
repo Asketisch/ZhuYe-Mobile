@@ -6,7 +6,7 @@ mod pty;
 mod session;
 mod util;
 
-pub use pty::{PtyCommand, PtyEvent, PtyEvents, PtySender, PtyStream};
+pub use pty::{MIN_PTY_COLS, MIN_PTY_ROWS, PtyCommand, PtyEvent, PtyEvents, PtySender, PtyStream};
 pub use session::{
     SessionCommand, SessionEvents, SessionStream, SessionSubmitter, SessionTarget, StreamEvent,
 };

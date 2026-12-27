@@ -37,16 +37,20 @@ fn fit_counts_cells_with_padding() {
         cell_w: px(8.),
         line_h: px(18.),
     };
-    // 100 宽：两侧各 8 的留白，剩 84 → 10 列；50 高：剩 34 → 1 行（每行 18）。
+    // 100 宽：两侧各 8 的留白，剩 84 → 10 列；100 高：剩 84 → 4 行（每行 18）。
     assert_eq!(
-        fit(size(px(100.), px(50.)), &metrics),
-        super::GridSize { cols: 10, rows: 1 }
+        fit(size(px(100.), px(100.)), &metrics),
+        Some(super::GridSize { cols: 10, rows: 4 })
     );
-    // 区域再小也保底 2 列 1 行，不会出现 0 列。
+    // 区域再小也保底对齐服务端 10×4 下限。
     assert_eq!(
         fit(size(px(3.), px(3.)), &metrics),
-        super::GridSize { cols: 2, rows: 1 }
+        Some(super::GridSize { cols: 10, rows: 4 })
     );
+    // 未完成有效布局（宽或高 <= 0 / NaN）时返回 None，避免误发 resize。
+    assert_eq!(fit(size(px(0.), px(100.)), &metrics), None);
+    assert_eq!(fit(size(px(100.), px(0.)), &metrics), None);
+    assert_eq!(fit(size(px(-10.), px(100.)), &metrics), None);
 }
 
 #[test]

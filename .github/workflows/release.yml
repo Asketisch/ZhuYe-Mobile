@@ -48,10 +48,13 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, plistlib, re, sys, xml.etree.ElementTree as ET
 
-          for path in (
-              "platform/android/gradle/app/src/main/AndroidManifest.xml",
-              "platform/android/gradle/app/src/main/res/values/colors.xml",
-          ):
+          xml_paths = [
+              pathlib.Path("platform/android/gradle/app/src/main/AndroidManifest.xml"),
+              *sorted(pathlib.Path("platform/android/gradle/app/src/main/res").rglob("*.xml")),
+          ]
+          if len(xml_paths) < 2:
+              sys.exit("FAIL: 未找到预期的 Android res XML 文件")
+          for path in xml_paths:
               ET.parse(path)
 
           with open("platform/ios/Info.plist", "rb") as f:

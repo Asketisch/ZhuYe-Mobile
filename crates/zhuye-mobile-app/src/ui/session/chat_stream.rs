@@ -1,5 +1,6 @@
 //! 聊天视图的流连接、快照对齐与能力同步逻辑（实现在 [`ChatView`] 上）。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,11 @@ pub(super) fn should_reload_for_lag(
         && has_session_id
         && !snapshot_loading
         && last_reload.is_none_or(|t| now.duration_since(t) >= LAG_RELOAD_COOLDOWN)
+}
+
+/// 已有在途快照请求或已处于缓冲态时，避免重入调用 `begin_snapshot()` 清空既有缓冲事件。
+pub(super) fn should_start_snapshot_load(snapshot_loading: bool, buffering: bool) -> bool {
+    !snapshot_loading && !buffering
 }
 
 /// 刷新时是否需要重新执行 `open`：状态未知时无论是否远端只读都先拉 `/status` 与快照。
@@ -294,6 +300,9 @@ impl ChatView {
         if !self.mobile_web {
             return;
         }
+        if !should_start_snapshot_load(self.snapshot_loading, self.sync.is_buffering()) {
+            return;
+        }
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let seq = self.snapshot_seq;
         let generation = self.stream_gen;
@@ -366,8 +375,24 @@ impl ChatView {
         self.md_cache.clear();
         let len = self.model.items.len();
         self.expanded.retain(|ix| *ix < len);
+        let pending_ids: HashSet<&str> = self
+            .model
+            .pending
+            .iter()
+            .map(|c| c.request_id.as_str())
+            .collect();
         self.responded
-            .retain(|id| self.model.pending.iter().any(|c| c.request_id == *id));
+            .retain(|id| pending_ids.contains(id.as_str()));
+        self.selections
+            .retain(|id, _| pending_ids.contains(id.as_str()));
+        self.ask_inputs
+            .retain(|id, _| pending_ids.contains(id.as_str()));
+        self.custom_inputs
+            .retain(|(id, _), _| pending_ids.contains(id.as_str()));
+        self.deny_inputs
+            .retain(|id, _| pending_ids.contains(id.as_str()));
+        self.input_subs
+            .retain(|key, _| pending_ids.contains(key.request_id()));
         self.scroller.update(cx, |scroller, cx| {
             scroller.reset(len, cx);
             if first_load || was_following {

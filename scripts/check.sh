@@ -28,13 +28,13 @@ if $RUN_FMT; then
 fi
 
 if $RUN_CLIPPY; then
-    step "cargo clippy --workspace --all-targets"
-    cargo clippy --workspace --all-targets -- -D warnings
+    step "cargo clippy --locked --workspace --all-targets"
+    cargo clippy --locked --workspace --all-targets -- -D warnings
 fi
 
 if $RUN_TEST; then
-    step "cargo test --workspace"
-    cargo test --workspace
+    step "cargo test --locked --workspace"
+    cargo test --locked --workspace
 fi
 
 echo

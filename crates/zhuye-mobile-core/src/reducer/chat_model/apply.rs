@@ -289,7 +289,7 @@ impl ChatModel {
         match self.items.get_mut(slot) {
             Some(ChatItem::Message { text: t, .. }) | Some(ChatItem::Thinking { text: t }) => {
                 t.clear();
-                t.push_str(text);
+                let _ = append_capped(t, text, MAX_STREAM_TEXT_BYTES);
                 self.touched.push(slot);
             }
             _ => self.reset_stream_buffers(),

@@ -3,7 +3,10 @@
 use std::time::{Duration, Instant};
 
 use super::super::chat_view::InputSubKey;
-use super::{LAG_RELOAD_COOLDOWN, should_reload_for_lag, should_reopen_on_refresh};
+use super::{
+    LAG_RELOAD_COOLDOWN, should_reload_for_lag, should_reopen_on_refresh,
+    should_start_snapshot_load,
+};
 
 #[test]
 fn lag_reload_respects_capabilities_inflight_and_cooldown() {
@@ -26,6 +29,14 @@ fn lag_reload_respects_capabilities_inflight_and_cooldown() {
         Some(t0),
         t0 + LAG_RELOAD_COOLDOWN
     ));
+}
+
+#[test]
+fn snapshot_load_skips_reentry_while_loading_or_buffering() {
+    assert!(should_start_snapshot_load(false, false));
+    assert!(!should_start_snapshot_load(true, false));
+    assert!(!should_start_snapshot_load(false, true));
+    assert!(!should_start_snapshot_load(true, true));
 }
 
 #[test]
