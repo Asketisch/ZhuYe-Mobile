@@ -104,7 +104,7 @@ fn upsert_peer_skips_keystore_when_disk_write_fails() {
     // 用同名目录制造 peers.json 持久化失败。
     std::fs::create_dir_all(store.path()).unwrap();
     let mut peers = vec![peer("p1", "OLD-TOK")];
-    let mut touched_keystore = false;
+    let touched_keystore = std::cell::Cell::new(false);
 
     let err = super::upsert_peer_with(
         &store,
@@ -112,16 +112,16 @@ fn upsert_peer_skips_keystore_when_disk_write_fails() {
         peer("p1", "NEW-TOK"),
         true,
         |_, _| {
-            touched_keystore = true;
+            touched_keystore.set(true);
             Ok(())
         },
         |_| {
-            touched_keystore = true;
+            touched_keystore.set(true);
             Ok(())
         },
     );
     assert!(err.is_err());
-    assert!(!touched_keystore, "落盘失败时不应触碰系统密钥库");
+    assert!(!touched_keystore.get(), "落盘失败时不应触碰系统密钥库");
     assert_eq!(peers[0].auth_token.as_deref(), Some("OLD-TOK"));
 
     // 清除口令同样不能在落盘失败时提前删除旧口令。
@@ -133,16 +133,16 @@ fn upsert_peer_skips_keystore_when_disk_write_fails() {
         cleared,
         true,
         |_, _| {
-            touched_keystore = true;
+            touched_keystore.set(true);
             Ok(())
         },
         |_| {
-            touched_keystore = true;
+            touched_keystore.set(true);
             Ok(())
         },
     );
     assert!(err2.is_err());
-    assert!(!touched_keystore, "落盘失败时不应删除旧口令");
+    assert!(!touched_keystore.get(), "落盘失败时不应删除旧口令");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
