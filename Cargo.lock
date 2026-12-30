@@ -2830,7 +2830,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -4846,8 +4846,8 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.33"
-source = "git+https://github.com/Asketisch/ZhuYe.git?rev=cf32c7a05cd5c02c6dab9880339392fa83f6d35e#cf32c7a05cd5c02c6dab9880339392fa83f6d35e"
+version = "0.1.34"
+source = "git+https://github.com/Asketisch/ZhuYe.git?rev=4a37d21c69d3a6235437421ee904cfada107f88f#4a37d21c69d3a6235437421ee904cfada107f88f"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6329,7 +6329,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

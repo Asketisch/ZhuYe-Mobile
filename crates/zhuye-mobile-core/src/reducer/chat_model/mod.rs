@@ -4,6 +4,7 @@
 //! 通过槽位索引就地追加，避免界面层反复重建整段文本。
 
 mod apply;
+mod replay;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -159,8 +160,8 @@ impl ChatModel {
                 self.running = true;
                 self.reset_stream_buffers();
             }
-            EventMsg::TurnComplete(_) => {
-                self.running = false;
+            EventMsg::TurnComplete(e) => {
+                self.running = e.has_pending_continuation;
                 self.finish_running_tools();
                 self.reset_stream_buffers();
             }

@@ -133,3 +133,20 @@ fn maps_503_connection_limit_to_chinese() {
     assert!(e.to_string().contains("并发连接已满"), "{e}");
     assert!(e.to_string().contains("并发连接数已达上限"), "{e}");
 }
+
+#[test]
+fn maps_429_and_hosted_pool_errors_to_chinese() {
+    let e = MobileError::from_http(
+        429,
+        r#"{"error":"too many failed auth attempts, retry later"}"#,
+    );
+    assert!(e.to_string().contains("认证失败次数过多"), "{e}");
+    assert!(e.to_string().contains("HTTP 429"), "{e}");
+    assert!(
+        super::translate_server_message("invalid session_id format: bad!").contains("格式无效")
+    );
+    assert!(
+        super::translate_server_message("too many concurrent hosted sessions (max 32)")
+            .contains("32")
+    );
+}

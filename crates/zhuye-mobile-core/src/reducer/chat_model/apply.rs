@@ -1,13 +1,10 @@
 //! `ChatModel` 的快照回放、工具生命周期与流式槽位辅助方法。
 
 use serde_json::Value;
-use zhuye_protocol::{
-    CustomEvent, MessageRole, RolloutRecord, ToolCallBeginEvent, ToolCallEndEvent,
-    ToolExecutionPhase,
-};
+use zhuye_protocol::{CustomEvent, ToolCallBeginEvent, ToolCallEndEvent};
 
 use super::super::pending::PendingCard;
-use super::super::{extract_text, pretty_json};
+use super::super::{extract_text, pretty_json, strip_injected_system_blocks};
 use super::{
     ChatItem, ChatModel, MAX_SEEN_SUBMISSIONS, MAX_STREAM_TEXT_BYTES, Role,
     STREAM_TRUNCATED_SUFFIX, ToolState,
@@ -15,52 +12,6 @@ use super::{
 use crate::protocol::InFlightPreview;
 
 impl ChatModel {
-    pub(super) fn apply_record(&mut self, record: &RolloutRecord) {
-        match record {
-            RolloutRecord::Message { role, content, .. } => {
-                let text = extract_text(content);
-                if text.trim().is_empty() {
-                    return;
-                }
-                let role = match role {
-                    MessageRole::User => Role::User,
-                    MessageRole::Assistant => Role::Assistant,
-                    MessageRole::System => Role::System,
-                    MessageRole::Tool => return,
-                };
-                self.items.push(ChatItem::Message { role, text });
-            }
-            RolloutRecord::ToolExecution {
-                call_id,
-                tool_name,
-                phase,
-                is_error,
-                ..
-            } => {
-                let slot = self.items.len();
-                self.items.push(ChatItem::ToolCall {
-                    call_id: call_id.clone(),
-                    tool_name: tool_name.clone(),
-                    args: String::new(),
-                    output: String::new(),
-                    state: match phase {
-                        ToolExecutionPhase::Started => ToolState::Running,
-                        ToolExecutionPhase::Completed | ToolExecutionPhase::Unknown => {
-                            ToolState::Done
-                        }
-                    },
-                    is_error: is_error.unwrap_or(false),
-                    elapsed_ms: None,
-                });
-                self.tool_nodes.insert(call_id.clone(), slot);
-            }
-            RolloutRecord::Compaction { removed_count, .. } => self.items.push(ChatItem::Notice {
-                text: format!("上下文已压缩（移除 {removed_count} 条）"),
-            }),
-            _ => {}
-        }
-    }
-
     /// 中途接入时的在途输出：作为仍在流式的槽位登记，后续增量直接续写。
     pub(super) fn apply_in_flight(&mut self, preview: &InFlightPreview) {
         let has_assistant_work = !preview.thinking_text.trim().is_empty()
@@ -125,9 +76,13 @@ impl ChatModel {
         if c.kind != "zhuye.remote_user_input" {
             return false;
         }
-        let Some(text) = c.payload.get("text").and_then(Value::as_str) else {
+        let Some(raw_text) = c.payload.get("text").and_then(Value::as_str) else {
             return false;
         };
+        let cleaned = strip_injected_system_blocks(raw_text);
+        if cleaned.is_empty() {
+            return false;
+        }
         let submission_id = c
             .payload
             .get("submission_id")
@@ -144,9 +99,9 @@ impl ChatModel {
         self.items.push(ChatItem::Message {
             role: Role::User,
             text: if is_steer {
-                format!("[引导] {text}")
+                format!("[引导] {cleaned}")
             } else {
-                text.to_string()
+                cleaned
             },
         });
         true

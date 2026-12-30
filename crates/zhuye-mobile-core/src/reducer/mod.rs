@@ -13,7 +13,9 @@ pub use chat_model::{
 };
 pub use pending::{PendingCard, PendingKind};
 pub use sync::{SnapshotSync, SyncOutcome};
-pub use text::{extract_text, pretty_json};
+pub use text::{
+    extract_text, has_goal_continuation_marker, pretty_json, strip_injected_system_blocks,
+};
 
 #[cfg(test)]
 #[path = "pending_tests.rs"]

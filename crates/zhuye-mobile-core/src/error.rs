@@ -99,6 +99,10 @@ impl MobileError {
                 "请求被桌面端拒绝（HTTP {status}）{}",
                 translated_suffix(&server)
             ),
+            429 => format!(
+                "认证失败次数过多，请稍后重试（HTTP 429）{}",
+                translated_suffix(&server)
+            ),
             503 => format!(
                 "桌面端并发连接已满，请稍后重试（HTTP 503）{}",
                 translated_suffix(&server)
@@ -189,6 +193,12 @@ fn match_server_reason(text: &str) -> Option<&'static str> {
         Some("会话 ID 无效")
     } else if text.contains("too many concurrent connections") {
         Some("桌面端并发连接数已达上限")
+    } else if text.contains("too many failed auth attempts") {
+        Some("认证失败次数过多，请稍后重试")
+    } else if text.contains("invalid session_id format") {
+        Some("会话 ID 格式无效")
+    } else if text.contains("too many concurrent hosted sessions") {
+        Some("桌面端托管会话数已达上限（32）")
     } else {
         None
     }

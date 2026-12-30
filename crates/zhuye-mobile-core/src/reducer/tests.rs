@@ -98,6 +98,7 @@ fn streaming_deltas_assemble_thinking_and_assistant_text() {
             turn_id: TurnId::new(),
             usage: Default::default(),
             status: zhuye_protocol::TurnStatus::Success,
+            has_pending_continuation: false,
         },
     )));
     assert!(!m.running);
@@ -370,6 +371,7 @@ fn touched_reports_only_rows_rewritten_in_place() {
             turn_id: TurnId::new(),
             usage: Default::default(),
             status: zhuye_protocol::TurnStatus::Success,
+            has_pending_continuation: false,
         },
     )));
     assert!(m.drain_touched().is_empty());
@@ -414,6 +416,7 @@ fn tool_begin_updates_existing_slot_and_turn_complete_finishes_running_tools() {
             turn_id: TurnId::new(),
             usage: Default::default(),
             status: zhuye_protocol::TurnStatus::Success,
+            has_pending_continuation: false,
         },
     )));
     assert!(matches!(

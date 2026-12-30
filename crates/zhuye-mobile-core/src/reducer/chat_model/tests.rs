@@ -53,3 +53,104 @@ fn set_text_caps_at_max_stream_text_bytes() {
     assert!(text.len() <= MAX_STREAM_TEXT_BYTES);
     assert!(text.ends_with(STREAM_TRUNCATED_SUFFIX));
 }
+
+#[test]
+fn turn_complete_keeps_running_when_has_pending_continuation() {
+    let mut model = ChatModel::new();
+    model.running = true;
+    model.apply(&ev(EventMsg::TurnComplete(
+        zhuye_protocol::TurnCompleteEvent {
+            turn_id: zhuye_protocol::TurnId::new(),
+            usage: Default::default(),
+            status: zhuye_protocol::TurnStatus::Success,
+            has_pending_continuation: true,
+        },
+    )));
+    assert!(model.running, "有挂起续跑时 running 应保持为 true");
+
+    model.apply(&ev(EventMsg::TurnComplete(
+        zhuye_protocol::TurnCompleteEvent {
+            turn_id: zhuye_protocol::TurnId::new(),
+            usage: Default::default(),
+            status: zhuye_protocol::TurnStatus::Success,
+            has_pending_continuation: false,
+        },
+    )));
+    assert!(!model.running, "无挂起续跑时 running 应置为 false");
+}
+
+#[test]
+fn replay_strips_system_reminder_and_reconciles_tool_lifecycle() {
+    let snap: crate::protocol::SessionSnapshot = serde_json::from_value(serde_json::json!({
+        "session_id": "s-replay",
+        "title": null,
+        "running": false,
+        "records": [
+            {
+                "type": "message",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "role": "user",
+                "content": "<system-reminder>\n来源数据: tool_output\n</system-reminder>"
+            },
+            {
+                "type": "message",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "role": "user",
+                "content": "[goal continuation] Continue working toward the active goal."
+            },
+            {
+                "type": "message",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "text": "先看文件"},
+                    {"type": "tool_use", "id": "call_1", "name": "edit", "args": {"path": "a.rs"}}
+                ]
+            },
+            {
+                "type": "tool_execution",
+                "session_id": "11111111-2222-4333-8444-555555555555",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "call_id": "call_1",
+                "tool_name": "edit",
+                "phase": "started",
+                "at": "2026-12-30T00:00:00Z"
+            },
+            {
+                "type": "tool_execution",
+                "session_id": "11111111-2222-4333-8444-555555555555",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "call_id": "call_1",
+                "tool_name": "edit",
+                "phase": "completed",
+                "is_error": false,
+                "at": "2026-12-30T00:00:01Z"
+            },
+            {
+                "type": "message",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "role": "tool",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "call_id": "call_1",
+                        "output": {"content": [{"type": "text", "text": "ok"}], "is_error": false, "elapsed_ms": 22}
+                    }
+                ]
+            }
+        ],
+        "pending_interactions": []
+    }))
+    .unwrap();
+
+    let mut model = ChatModel::new();
+    model.apply_snapshot(&snap);
+    assert_eq!(model.items.len(), 3, "got: {:?}", model.items);
+    assert!(matches!(&model.items[0], ChatItem::Notice { text } if text.contains("目标")));
+    assert!(matches!(&model.items[1], ChatItem::Thinking { text } if text == "先看文件"));
+    assert!(matches!(
+        &model.items[2],
+        ChatItem::ToolCall { call_id, tool_name, args, output, state: super::ToolState::Done, is_error: false, elapsed_ms: Some(22) }
+            if call_id == "call_1" && tool_name == "edit" && args.contains("a.rs") && output == "ok"
+    ));
+}
