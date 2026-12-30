@@ -166,6 +166,15 @@ impl ChatModel {
             RolloutRecord::Compaction { removed_count, .. } => self.items.push(ChatItem::Notice {
                 text: format!("上下文已压缩（移除 {removed_count} 条）"),
             }),
+            RolloutRecord::InputDisposition {
+                disposition,
+                reason,
+                ..
+            } if disposition == "promoted" => {
+                if let Some(hint) = promoted_disposition_notice(reason) {
+                    self.items.push(ChatItem::Notice { text: hint.into() });
+                }
+            }
             _ => {}
         }
     }
@@ -302,5 +311,16 @@ fn extract_tool_result_fields(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         (cid, content, is_err, None)
+    }
+}
+
+/// 将 `InputDisposition("promoted", reason)` 中的未完成回合终态映射为中文提示。
+fn promoted_disposition_notice(reason: &str) -> Option<&'static str> {
+    match reason {
+        "max_iterations" => {
+            Some("本轮已达到迭代次数上限并提前停止，任务可能尚未完成。请先检查改动后再继续或提交。")
+        }
+        "token_budget_exceeded" => Some("已达到会话 Token 预算上限并提前停止，任务可能尚未完成。"),
+        _ => None,
     }
 }

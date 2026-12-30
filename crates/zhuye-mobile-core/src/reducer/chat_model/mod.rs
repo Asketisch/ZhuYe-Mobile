@@ -164,6 +164,9 @@ impl ChatModel {
                 self.running = e.has_pending_continuation;
                 self.finish_running_tools();
                 self.reset_stream_buffers();
+                if let Some(hint) = turn_status_notice(&e.status) {
+                    self.items.push(ChatItem::Notice { text: hint.into() });
+                }
             }
             EventMsg::TurnAborted(e) => {
                 self.running = false;
@@ -328,6 +331,20 @@ impl ChatModel {
 
     pub fn pending(&self, request_id: &str) -> Option<&PendingCard> {
         self.pending.iter().find(|c| c.request_id == request_id)
+    }
+}
+
+/// 将非 `Success` 的回合终态映射为与桌面端一致的中文提示。
+pub(super) fn turn_status_notice(status: &zhuye_protocol::TurnStatus) -> Option<&'static str> {
+    match status {
+        zhuye_protocol::TurnStatus::MaxIterations => {
+            Some("本轮已达到迭代次数上限并提前停止，任务可能尚未完成。请先检查改动后再继续或提交。")
+        }
+        zhuye_protocol::TurnStatus::TokenBudgetExceeded => {
+            Some("已达到会话 Token 预算上限并提前停止，任务可能尚未完成。")
+        }
+        zhuye_protocol::TurnStatus::Stopped => Some("本轮提前停止，输出可能不完整。"),
+        zhuye_protocol::TurnStatus::Success => None,
     }
 }
 

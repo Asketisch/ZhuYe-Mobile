@@ -154,3 +154,66 @@ fn replay_strips_system_reminder_and_reconciles_tool_lifecycle() {
             if call_id == "call_1" && tool_name == "edit" && args.contains("a.rs") && output == "ok"
     ));
 }
+
+#[test]
+fn turn_complete_and_replay_promoted_disposition_surface_incomplete_notices() {
+    let mut model = ChatModel::new();
+    for status in [
+        zhuye_protocol::TurnStatus::MaxIterations,
+        zhuye_protocol::TurnStatus::TokenBudgetExceeded,
+        zhuye_protocol::TurnStatus::Stopped,
+        zhuye_protocol::TurnStatus::Success,
+    ] {
+        model.apply(&ev(EventMsg::TurnComplete(
+            zhuye_protocol::TurnCompleteEvent {
+                turn_id: zhuye_protocol::TurnId::new(),
+                usage: Default::default(),
+                status,
+                has_pending_continuation: false,
+            },
+        )));
+    }
+    assert_eq!(model.items.len(), 3, "Success 不应产生未完成提示");
+    assert!(matches!(&model.items[0], ChatItem::Notice { text } if text.contains("迭代次数上限")));
+    assert!(
+        matches!(&model.items[1], ChatItem::Notice { text } if text.contains("Token 预算上限"))
+    );
+    assert!(matches!(&model.items[2], ChatItem::Notice { text } if text.contains("提前停止")));
+
+    let snap: crate::protocol::SessionSnapshot = serde_json::from_value(serde_json::json!({
+        "session_id": "s-incomplete",
+        "title": null,
+        "running": false,
+        "records": [
+            {
+                "type": "input_disposition",
+                "turn_id": "11111111-2222-4333-8444-555555555555",
+                "disposition": "promoted",
+                "reason": "max_iterations",
+                "at": "2026-12-30T00:00:00Z"
+            },
+            {
+                "type": "input_disposition",
+                "turn_id": "11111111-2222-4333-8444-555555555556",
+                "disposition": "promoted",
+                "reason": "token_budget_exceeded",
+                "at": "2026-12-30T00:00:01Z"
+            },
+            {
+                "type": "input_disposition",
+                "turn_id": "11111111-2222-4333-8444-555555555557",
+                "disposition": "promoted",
+                "reason": "turn_complete",
+                "at": "2026-12-30T00:00:02Z"
+            }
+        ],
+        "pending_interactions": []
+    }))
+    .unwrap();
+    model.apply_snapshot(&snap);
+    assert_eq!(model.items.len(), 2, "turn_complete 不应产生未完成提示");
+    assert!(matches!(&model.items[0], ChatItem::Notice { text } if text.contains("迭代次数上限")));
+    assert!(
+        matches!(&model.items[1], ChatItem::Notice { text } if text.contains("Token 预算上限"))
+    );
+}
